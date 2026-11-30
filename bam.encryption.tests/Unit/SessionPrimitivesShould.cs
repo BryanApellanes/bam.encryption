@@ -432,61 +432,110 @@ public class SessionPrimitivesShould : UnitTestMenuContainer
     }
 
     [UnitTest]
-    public void GiveTheClaimBackWhenAgreeRacesDispose()
+    public void NeverUseADisposedKeyWhenDisposeLandsDuringAgree()
     {
-        When.A<string>("races Agree against Dispose on one key pair, 500 times",
-            "agree race",
+        When.A<string>("races Agree against a Dispose delayed across Agree's measured duration, 4000 times",
+            "timed agree race",
             (_) =>
             {
+                long average = MeasureAgreeTicks(200);
+                int agreed = 0;
+                int disposed = 0;
                 int unexpected = 0;
-                int succeededOrDisposed = 0;
-                for (int round = 0; round < 500; round++)
+                List<string> unexpectedKinds = new List<string>();
+                const int rounds = 4000;
+                for (int round = 0; round < rounds; round++)
                 {
                     EphemeralEcdh ours = EphemeralEcdh.Generate();
                     using EphemeralEcdh peer = EphemeralEcdh.Generate();
                     byte[] peerKey = peer.PublicKeySpki;
+                    long delay = (long)(average * (0.5 + (round % 200) / 200.0));
                     using Barrier barrier = new Barrier(2);
-                    Task<string> agree = Task.Run(() =>
+                    string agreeOutcome = "none";
+                    string disposeOutcome = "ok";
+                    Thread agree = new Thread(() =>
                     {
                         barrier.SignalAndWait();
                         try
                         {
                             EcdhAgreementResult result = ours.Agree(peerKey);
                             result.Agreement?.Dispose();
-                            return result.Succeeded ? "agreed" : "refused:" + result.Reason;
+                            agreeOutcome = result.Succeeded ? "agreed" : "refused:" + result.Reason;
                         }
                         catch (ObjectDisposedException)
                         {
-                            return "disposed";
+                            agreeOutcome = "disposed";
+                        }
+                        catch (Exception exception)
+                        {
+                            agreeOutcome = "agree threw " + exception.GetType().Name;
                         }
                     });
-                    Task dispose = Task.Run(() =>
+                    Thread dispose = new Thread(() =>
                     {
                         barrier.SignalAndWait();
-                        ours.Dispose();
+                        long begin = System.Diagnostics.Stopwatch.GetTimestamp();
+                        while (System.Diagnostics.Stopwatch.GetTimestamp() - begin < delay)
+                        {
+                        }
+                        try
+                        {
+                            ours.Dispose();
+                        }
+                        catch (Exception exception)
+                        {
+                            disposeOutcome = "dispose threw " + exception.GetType().Name;
+                        }
                     });
-                    string outcome = agree.GetAwaiter().GetResult();
-                    dispose.GetAwaiter().GetResult();
-                    // Whatever happened, a disposed pair must say so rather than claim to be in use.
-                    bool disposedAfterwards = Throws<ObjectDisposedException>(() => ours.Agree(peerKey));
-                    if ((outcome == "agreed" || outcome == "disposed" || outcome.StartsWith("refused:", StringComparison.Ordinal)) && disposedAfterwards)
+                    agree.Start();
+                    dispose.Start();
+                    agree.Join();
+                    dispose.Join();
+                    if (disposeOutcome != "ok")
                     {
-                        succeededOrDisposed++;
+                        unexpected++;
+                        unexpectedKinds.Add(disposeOutcome);
+                    }
+                    else if (agreeOutcome == "agreed")
+                    {
+                        agreed++;
+                    }
+                    else if (agreeOutcome == "disposed")
+                    {
+                        disposed++;
                     }
                     else
                     {
                         unexpected++;
+                        unexpectedKinds.Add(agreeOutcome);
                     }
                 }
-                return new AgreeRaceOutcome(succeededOrDisposed, unexpected);
+                return new TimedAgreeRaceOutcome(agreed, disposed, unexpected, string.Join("; ", unexpectedKinds.Distinct()));
             })
         .TheTest
-        .ShouldPass<AgreeRaceOutcome>((because, _, outcome) =>
+        .ShouldPass<TimedAgreeRaceOutcome>((because, _, outcome) =>
         {
-            because.ItsTrue($"each race ended in an agreement, a refusal or ObjectDisposedException, and the pair then reported itself disposed ({outcome.Unexpected} unexpected)", outcome.Unexpected == 0 && outcome.Expected == 500);
+            because.ItsTrue($"every round ended in an agreement or ObjectDisposedException, and Dispose never threw ({outcome.Agreed} agreed, {outcome.Disposed} disposed, {outcome.Unexpected} unexpected: {outcome.UnexpectedKinds})", outcome.Unexpected == 0);
+            because.ItsTrue($"the sweep reached both outcomes ({outcome.Agreed} agreed, {outcome.Disposed} disposed)", outcome.Agreed > 0 && outcome.Disposed > 0);
         })
         .SoBeHappy()
         .UnlessItFailed();
+    }
+
+    private static long MeasureAgreeTicks(int samples)
+    {
+        long total = 0;
+        for (int i = 0; i < samples; i++)
+        {
+            using EphemeralEcdh ours = EphemeralEcdh.Generate();
+            using EphemeralEcdh peer = EphemeralEcdh.Generate();
+            byte[] peerKey = peer.PublicKeySpki;
+            long begin = System.Diagnostics.Stopwatch.GetTimestamp();
+            EcdhAgreementResult result = ours.Agree(peerKey);
+            total += System.Diagnostics.Stopwatch.GetTimestamp() - begin;
+            result.Agreement?.Dispose();
+        }
+        return Math.Max(1, total / samples);
     }
 
     [UnitTest]
@@ -617,7 +666,7 @@ public class SessionPrimitivesShould : UnitTestMenuContainer
 
     private sealed record DeriveRaceOutcome(int Real, int Disposed, int Wrong);
 
-    private sealed record AgreeRaceOutcome(int Expected, int Unexpected);
+    private sealed record TimedAgreeRaceOutcome(int Agreed, int Disposed, int Unexpected, string UnexpectedKinds);
 
     private sealed record DisposeOutcome(bool SealAfterDispose, bool OpenAfterDispose, bool AgreeAfterDispose, bool TranscriptListed, DeviceKeyErrorCategory? SealedFrameRefused);
 

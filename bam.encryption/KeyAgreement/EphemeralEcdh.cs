@@ -14,8 +14,9 @@ namespace Bam.Encryption;
 /// <para>The secret given to HKDF is the 32-byte X coordinate of the shared point, big-endian, with leading zero
 /// bytes kept (bam.protocol#118). This is a separate path from <c>EccPublicPrivateKeyPair</c>'s, which uses the raw
 /// secret as an AES key (bam.encryption#3).</para>
-/// <para>Safe to call from several threads: only one <see cref="Agree"/> can succeed. The private key is disposed as
-/// soon as it has agreed.</para>
+/// <para>Safe to call from several threads: only one <see cref="Agree"/> can succeed, and <see cref="Dispose"/> never
+/// overlaps the platform call that uses the private key, so an <see cref="Agree"/> racing it either finishes or throws
+/// <see cref="ObjectDisposedException"/>. The private key is disposed as soon as it has agreed.</para>
 /// </remarks>
 public sealed class EphemeralEcdh : IDisposable
 {
@@ -28,10 +29,12 @@ public sealed class EphemeralEcdh : IDisposable
 
     private static X9ECParameters P256 => CanonicalSpki.P256;
 
+    private readonly object _keyLock = new object();
     private readonly ECDiffieHellman _key;
     private readonly byte[] _publicKeySpki;
     private int _state;
     private int _disposed;
+    private bool _keyReleased;
 
     private EphemeralEcdh(ECDiffieHellman key)
     {
@@ -137,18 +140,34 @@ public sealed class EphemeralEcdh : IDisposable
         }
         Volatile.Write(ref _state, Agreed);
         // The private key has done its one job; discard it now rather than when the caller disposes.
-        _key.Dispose();
+        ReleaseKey();
         return result;
     }
 
     /// <summary>
-    /// Releases the private key.
+    /// Releases the private key. Safe to call while another thread is in <see cref="Agree"/>: it waits for the
+    /// platform call that is using the key, and that <see cref="Agree"/> then either finishes or throws
+    /// <see cref="ObjectDisposedException"/>.
     /// </summary>
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 0)
         {
-            _key.Dispose();
+            ReleaseKey();
+        }
+    }
+
+    // Every use of _key and every _key.Dispose() holds _keyLock: the platform key is not safe to dispose while a
+    // derivation is using it (heap corruption on Windows, NullReferenceException on Linux; bam.encryption#39 round 3).
+    private void ReleaseKey()
+    {
+        lock (_keyLock)
+        {
+            if (!_keyReleased)
+            {
+                _keyReleased = true;
+                _key.Dispose();
+            }
         }
     }
 
@@ -169,7 +188,11 @@ public sealed class EphemeralEcdh : IDisposable
             using ECDiffieHellman peer = ECDiffieHellman.Create();
             peer.ImportSubjectPublicKeyInfo(canonical.Value, out _);
             using ECDiffieHellmanPublicKey peerPublicKey = peer.PublicKey;
-            secret = _key.DeriveRawSecretAgreement(peerPublicKey);
+            lock (_keyLock)
+            {
+                ObjectDisposedException.ThrowIf(_keyReleased, this);
+                secret = _key.DeriveRawSecretAgreement(peerPublicKey);
+            }
         }
         catch (CryptographicException exception)
         {
