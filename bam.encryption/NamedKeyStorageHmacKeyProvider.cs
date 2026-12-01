@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 
 namespace Bam.Encryption;
@@ -11,7 +12,13 @@ namespace Bam.Encryption;
 /// to live with the store. With <see cref="HmacKeyProvider"/> they live in <c>~/.bam/vaults</c>, and a data root read
 /// under another user or container home can't find its own entries (bam.encryption#11). A host that keeps its stores
 /// under one data directory binds this provider over a <see cref="FileNamedKeyStorage"/> in that directory. A named
-/// key is 256 bits, created on first request and returned unchanged by every instance over the same storage.
+/// key is 256 bits, created on first request and kept in memory after its first good read, since bam.storage asks for it
+/// on every store operation.
+/// <para>
+/// Bind one instance per storage. First creation is coordinated within an instance only: <see cref="INamedKeyStorage"/>
+/// has no create-if-absent operation, so a concurrent first request from another instance or process can create a
+/// competing key, and whichever save lands last is the one that persists.
+/// </para>
 /// </remarks>
 public sealed class NamedKeyStorageHmacKeyProvider : IHmacKeyProvider
 {
@@ -23,6 +30,7 @@ public sealed class NamedKeyStorageHmacKeyProvider : IHmacKeyProvider
 
     private readonly INamedKeyStorage _storage;
     private readonly object _sync = new object();
+    private readonly ConcurrentDictionary<string, byte[]> _keys = new ConcurrentDictionary<string, byte[]>(StringComparer.Ordinal);
 
     /// <summary>Creates the provider over <paramref name="storage"/>.</summary>
     /// <param name="storage">Where the keys are persisted.</param>
@@ -43,32 +51,45 @@ public sealed class NamedKeyStorageHmacKeyProvider : IHmacKeyProvider
     /// </summary>
     /// <param name="name">The key's name.</param>
     /// <returns>The 256-bit key.</returns>
-    /// <exception cref="InvalidOperationException">A new key could not be persisted, or the stored key has the wrong length.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// A new key could not be persisted, or the stored entry isn't 32 bytes (an empty entry included).
+    /// </exception>
     public byte[] GetNamedHmacKey(string name)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        if (_keys.TryGetValue(name, out byte[]? known))
+        {
+            return (byte[])known.Clone();
+        }
+
         string keyName = KeyNamePrefix + name;
         lock (_sync)
         {
             byte[]? existing = _storage.GetNamedKey(keyName);
-            if (existing is { Length: > 0 })
+            byte[] key;
+            if (existing is not null)
             {
                 if (existing.Length != KeyLength)
                 {
-                    // A truncated or foreign entry would silently rename every file the store writes from here on.
+                    // Any entry that exists is the store's key, damaged or not: an empty, truncated or foreign one is
+                    // refused and left for the operator to restore, since a new key would rename every file the store
+                    // writes from here on and orphan the rest.
                     throw new InvalidOperationException($"The stored HMAC key '{name}' is {existing.Length} bytes, not {KeyLength}; restore it rather than replacing it.");
                 }
 
-                return existing;
+                key = existing;
             }
-
-            byte[] created = GetNewHmacKey();
-            if (!_storage.SaveNamedKey(keyName, created))
+            else
             {
-                throw new InvalidOperationException($"The HMAC key '{name}' could not be persisted.");
+                key = GetNewHmacKey();
+                if (!_storage.SaveNamedKey(keyName, key))
+                {
+                    throw new InvalidOperationException($"The HMAC key '{name}' could not be persisted.");
+                }
             }
 
-            return created;
+            _keys[name] = (byte[])key.Clone();
+            return key;
         }
     }
 }

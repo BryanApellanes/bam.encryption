@@ -93,6 +93,47 @@ public class NamedKeyStorageHmacKeyProviderShould : UnitTestMenuContainer
             .UnlessItFailed();
     }
 
+    [UnitTest]
+    public void RefuseAnEmptyStoredKey()
+    {
+        When.A<NamedKeyStorageHmacKeyProviderShould>("asks for a name whose stored entry is empty", (test) =>
+            {
+                string root = Path.Combine(Path.GetTempPath(), "bam-nkhk-" + Guid.NewGuid().ToString("N"));
+                try
+                {
+                    FileNamedKeyStorage storage = new FileNamedKeyStorage(root);
+                    storage.SaveNamedKey(NamedKeyStorageHmacKeyProvider.KeyNamePrefix + "emptied", Array.Empty<byte>());
+                    bool refused = false;
+                    try
+                    {
+                        new NamedKeyStorageHmacKeyProvider(storage).GetNamedHmacKey("emptied");
+                    }
+                    catch (InvalidOperationException)
+                    {
+                        refused = true;
+                    }
+
+                    byte[]? after = storage.GetNamedKey(NamedKeyStorageHmacKeyProvider.KeyNamePrefix + "emptied");
+                    return new DamageOutcome(refused, after is { Length: 0 });
+                }
+                finally
+                {
+                    if (Directory.Exists(root))
+                    {
+                        Directory.Delete(root, recursive: true);
+                    }
+                }
+            })
+            .TheTest
+            .ShouldPass<DamageOutcome>((because, outcome) =>
+            {
+                because.ItsTrue("an empty entry is refused, not replaced with a new key", outcome.Refused);
+                because.ItsTrue("and left in place, still empty, for the operator to restore", outcome.LeftInPlace);
+            })
+            .SoBeHappy()
+            .UnlessItFailed();
+    }
+
     private sealed record PersistenceOutcome(int Length, bool SameAcrossInstances, bool DistinctByName, bool StoredWithTheHost, bool NewKeysDiffer);
 
     private sealed record DamageOutcome(bool Refused, bool LeftInPlace);
