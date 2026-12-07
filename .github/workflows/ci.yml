@@ -1,0 +1,34 @@
+name: CI
+
+# Builds bam.encryption against the sibling commits bamtk records and runs its test suites (bam.encryption#48,
+# bamtk#168). It runs on GitHub-hosted runners only: bam.encryption is public, so a fork's pull request must never
+# reach a self-hosted runner.
+
+on:
+  pull_request:
+    branches: [bam_encryption]
+  push:
+    branches: [bam_encryption]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: BryanApellanes/bamtk/.github/workflows/framework-test.yml@bamtk
+
+  # The one check a ruleset would require. It stands for every job above, so the required check name stays the same
+  # when jobs are added (a windows-latest leg is the planned next one, bam.encryption#48).
+  ci-ok:
+    if: always()
+    needs: [test]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every required job passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results: $RESULTS"
+          for result in $RESULTS; do
+            [ "$result" = success ] || { echo "::error::a required job ended $result"; exit 1; }
+          done
