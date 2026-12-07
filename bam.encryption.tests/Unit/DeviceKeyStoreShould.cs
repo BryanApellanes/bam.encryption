@@ -600,6 +600,79 @@ public class DeviceKeyStoreShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void SignOrReportKeyNotFoundWhenSeveralSignsRaceADelete()
+    {
+        When.A<InMemoryDeviceKeyStore>("signs on four threads while a fifth deletes the key, many times",
+            () => new InMemoryDeviceKeyStore(),
+            (store) =>
+            {
+                int signed = 0;
+                int notFound = 0;
+                int invalid = 0;
+                int thrown = 0;
+                byte[] payload = new byte[] { 4, 6 };
+                for (int round = 0; round < 500; round++)
+                {
+                    DeviceKeyInfo created = store.CreateAsync(new DeviceKeyCreateRequest { Scope = Scope, MinimumProtection = DeviceKeyProtection.Software }).GetAwaiter().GetResult().Value!;
+                    using Barrier start = new Barrier(5);
+                    Task<DeviceKeyResult<DeviceKeySignature>>[] signers = Enumerable.Range(0, 4)
+                        .Select(_ => Task.Run(() =>
+                        {
+                            start.SignalAndWait();
+                            return store.SignAsync(created.Id, payload);
+                        }))
+                        .ToArray();
+                    Task deleter = Task.Run(() =>
+                    {
+                        start.SignalAndWait();
+                        store.DeleteAsync(created.Id).GetAwaiter().GetResult();
+                    });
+                    foreach (Task<DeviceKeyResult<DeviceKeySignature>> signer in signers)
+                    {
+                        try
+                        {
+                            DeviceKeyResult<DeviceKeySignature> result = signer.GetAwaiter().GetResult();
+                            if (result.Succeeded)
+                            {
+                                if (Verify(created.PublicKeySpki, payload, result.Value!.Der))
+                                {
+                                    signed++;
+                                }
+                                else
+                                {
+                                    invalid++;
+                                }
+                            }
+                            else if (result.Error?.Category == DeviceKeyErrorCategory.KeyNotFound)
+                            {
+                                notFound++;
+                            }
+                            else
+                            {
+                                invalid++;
+                            }
+                        }
+                        catch (Exception)
+                        {
+                            thrown++;
+                        }
+                    }
+                    deleter.GetAwaiter().GetResult();
+                }
+                return new SignRaceOutcome(signed, notFound, invalid, thrown);
+            })
+        .TheTest
+        .ShouldPass<SignRaceOutcome>((because, _, outcome) =>
+        {
+            because.ItsTrue($"no sign throws ({outcome.Thrown} did)", outcome.Thrown == 0);
+            because.ItsTrue($"every sign either verifies or is KeyNotFound ({outcome.Invalid} were neither)", outcome.Invalid == 0);
+            because.ItsTrue($"all 2000 signs are accounted for ({outcome.Signed} signed, {outcome.NotFound} not found)", outcome.Signed + outcome.NotFound == 2000);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     public void GiveOneKeyWhenTwoTpmStoresCreateTheSameId()
     {
@@ -1240,6 +1313,8 @@ public class DeviceKeyStoreShould : UnitTestMenuContainer
     private sealed record NestedOutcome(DeviceKeyErrorCategory? OverLimit, DeviceKeyErrorCategory? DeepNested, DeviceKeyErrorCategory? AtLimitNested, DeviceKeyErrorCategory? FingerprintNested);
 
     private sealed record RaceOutcome(int Thrown, int Unexpected);
+
+    private sealed record SignRaceOutcome(int Signed, int NotFound, int Invalid, int Thrown);
 
     private sealed record BusyOutcome(int NotSupported, int Thrown, int Verified);
 

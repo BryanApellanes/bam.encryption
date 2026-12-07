@@ -80,15 +80,18 @@ public sealed class InMemoryDeviceKeyStore : IDeviceKeyStore, IDisposable
         {
             return Task.FromResult(DeviceKeyRequests.NotFound<DeviceKeySignature>(id));
         }
-        try
+        // A sign and the disposal of its key never overlap: disposing a native key while another thread signs with
+        // it isn't safe on every platform, and on Linux it failed with exceptions no catch could name
+        // (bam.encryption#46). A sign that finds its key already retired reports KeyNotFound, as if it had lost the
+        // lookup.
+        lock (entry)
         {
+            if (entry.Retired)
+            {
+                return Task.FromResult(DeviceKeyRequests.NotFound<DeviceKeySignature>(id));
+            }
             byte[] der = entry.Key.SignData(data, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence);
             return Task.FromResult(DeviceKeyResult<DeviceKeySignature>.Success(new DeviceKeySignature { Id = id, Der = der }));
-        }
-        catch (Exception ex) when (ex is ObjectDisposedException || ex is CryptographicException)
-        {
-            // deleted while this call was signing (the handle is closed or already invalid)
-            return Task.FromResult(DeviceKeyRequests.NotFound<DeviceKeySignature>(id));
         }
     }
 
@@ -133,7 +136,7 @@ public sealed class InMemoryDeviceKeyStore : IDeviceKeyStore, IDisposable
         }
         if (_keys.TryRemove(id, out Entry? entry))
         {
-            entry.Key.Dispose();
+            entry.Retire();
             return Task.FromResult(DeviceKeyResult<bool>.Success(true));
         }
         return Task.FromResult(DeviceKeyResult<bool>.Success(false));
@@ -149,12 +152,44 @@ public sealed class InMemoryDeviceKeyStore : IDeviceKeyStore, IDisposable
         {
             if (_keys.TryRemove(id, out Entry? entry))
             {
-                entry.Key.Dispose();
+                entry.Retire();
             }
         }
     }
 
-    private sealed record Entry(ECDsa Key, DeviceKeyInfo Info);
+    /// <summary>
+    /// A stored key and its description. Signing with it and retiring it both lock the entry, so a key is disposed only
+    /// when no sign is using it (bam.encryption#46).
+    /// </summary>
+    private sealed class Entry
+    {
+        public Entry(ECDsa key, DeviceKeyInfo info)
+        {
+            Key = key;
+            Info = info;
+        }
+
+        public ECDsa Key { get; }
+
+        public DeviceKeyInfo Info { get; }
+
+        /// <summary>Gets whether the key was deleted and disposed. Read under the entry's lock.</summary>
+        public bool Retired { get; private set; }
+
+        /// <summary>Marks the key retired and disposes it, after any sign in progress finishes.</summary>
+        public void Retire()
+        {
+            lock (this)
+            {
+                if (Retired)
+                {
+                    return;
+                }
+                Retired = true;
+                Key.Dispose();
+            }
+        }
+    }
 
     /// <summary>
     /// A copy of a stored description, so a caller that changes the returned <see cref="DeviceKeyInfo.PublicKeySpki"/>
