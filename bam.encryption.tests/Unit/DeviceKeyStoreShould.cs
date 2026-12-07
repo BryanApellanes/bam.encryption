@@ -611,11 +611,11 @@ public class DeviceKeyStoreShould : UnitTestMenuContainer
                 int invalid = 0;
                 int thrown = 0;
                 byte[] payload = new byte[] { 4, 6 };
-                for (int round = 0; round < 500; round++)
+                for (int round = 0; round < RaceRounds; round++)
                 {
                     DeviceKeyInfo created = store.CreateAsync(new DeviceKeyCreateRequest { Scope = Scope, MinimumProtection = DeviceKeyProtection.Software }).GetAwaiter().GetResult().Value!;
-                    using Barrier start = new Barrier(5);
-                    Task<DeviceKeyResult<DeviceKeySignature>>[] signers = Enumerable.Range(0, 4)
+                    using Barrier start = new Barrier(RaceSigners + 1);
+                    Task<DeviceKeyResult<DeviceKeySignature>>[] signers = Enumerable.Range(0, RaceSigners)
                         .Select(_ => Task.Run(() =>
                         {
                             start.SignalAndWait();
@@ -666,7 +666,137 @@ public class DeviceKeyStoreShould : UnitTestMenuContainer
         {
             because.ItsTrue($"no sign throws ({outcome.Thrown} did)", outcome.Thrown == 0);
             because.ItsTrue($"every sign either verifies or is KeyNotFound ({outcome.Invalid} were neither)", outcome.Invalid == 0);
-            because.ItsTrue($"all 2000 signs are accounted for ({outcome.Signed} signed, {outcome.NotFound} not found)", outcome.Signed + outcome.NotFound == 2000);
+            because.ItsTrue($"all {RaceRounds * RaceSigners} signs are accounted for ({outcome.Signed} signed, {outcome.NotFound} not found)", outcome.Signed + outcome.NotFound == RaceRounds * RaceSigners);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    private const int RaceRounds = 500;
+    private const int RaceSigners = 4;
+
+    [UnitTest]
+    public void HoldADeleteUntilTheSignUsingTheKeyFinishes()
+    {
+        When.A<GatedECDsa>("parks a sign inside its key, deletes the key from another thread, then lets the sign finish",
+            () => new GatedECDsa(),
+            (key) =>
+            {
+                using InMemoryDeviceKeyStore store = new InMemoryDeviceKeyStore(TimeProvider.System, () => key);
+                DeviceKeyInfo created = store.CreateAsync(new DeviceKeyCreateRequest { Scope = Scope, MinimumProtection = DeviceKeyProtection.Software }).GetAwaiter().GetResult().Value!;
+                byte[] payload = new byte[] { 7, 7 };
+                Task<DeviceKeyResult<DeviceKeySignature>> signing = Task.Run(() => store.SignAsync(created.Id, payload));
+                bool parked = key.SignEntered.Wait(TimeSpan.FromSeconds(10));
+                Task<DeviceKeyResult<bool>> deleting = Task.Run(() => store.DeleteAsync(created.Id));
+                bool deleteWaited = !deleting.Wait(TimeSpan.FromMilliseconds(300));
+                key.Release.Set();
+                DeviceKeyResult<DeviceKeySignature> signed = signing.GetAwaiter().GetResult();
+                DeviceKeyResult<bool> deleted = deleting.GetAwaiter().GetResult();
+                bool verifies = signed.Succeeded && Verify(created.PublicKeySpki, payload, signed.Value!.Der);
+                DeviceKeyResult<DeviceKeySignature> after = store.SignAsync(created.Id, payload).GetAwaiter().GetResult();
+                return new HeldDeleteOutcome(parked, deleteWaited, verifies, deleted.Succeeded && deleted.Value, key.DisposedDuringSign, key.Disposed, after.Error?.Category);
+            })
+        .TheTest
+        .ShouldPass<HeldDeleteOutcome>((because, _, outcome) =>
+        {
+            because.ItsTrue("the sign parked inside the key", outcome.Parked);
+            because.ItsTrue("the delete waited while the sign was inside the key", outcome.DeleteWaited);
+            because.ItsTrue("the sign finished with a signature that verifies", outcome.SignVerifies);
+            because.ItsTrue("then the delete removed the key", outcome.Deleted);
+            because.ItsFalse("the key was never disposed during a sign", outcome.DisposedDuringSign);
+            because.ItsTrue("the key was disposed", outcome.Disposed);
+            because.ItsTrue($"a later sign is KeyNotFound ({outcome.LaterSign})", outcome.LaterSign == DeviceKeyErrorCategory.KeyNotFound);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void SignOrRefuseWhenSeveralSignsRaceDisposingTheStore()
+    {
+        When.A<InMemoryDeviceKeyStore>("signs on four threads while a fifth disposes the store, many times",
+            () => new InMemoryDeviceKeyStore(),
+            (unused) =>
+            {
+                unused.Dispose();
+                int signed = 0;
+                int refused = 0;
+                int invalid = 0;
+                int thrown = 0;
+                byte[] payload = new byte[] { 5, 3 };
+                for (int round = 0; round < RaceRounds; round++)
+                {
+                    InMemoryDeviceKeyStore store = new InMemoryDeviceKeyStore();
+                    DeviceKeyInfo created = store.CreateAsync(new DeviceKeyCreateRequest { Scope = Scope, MinimumProtection = DeviceKeyProtection.Software }).GetAwaiter().GetResult().Value!;
+                    using Barrier start = new Barrier(RaceSigners + 1);
+                    Task<DeviceKeyResult<DeviceKeySignature>>[] signers = Enumerable.Range(0, RaceSigners)
+                        .Select(_ => Task.Run(() =>
+                        {
+                            start.SignalAndWait();
+                            return store.SignAsync(created.Id, payload);
+                        }))
+                        .ToArray();
+                    Task disposer = Task.Run(() =>
+                    {
+                        start.SignalAndWait();
+                        store.Dispose();
+                    });
+                    foreach (Task<DeviceKeyResult<DeviceKeySignature>> signer in signers)
+                    {
+                        try
+                        {
+                            DeviceKeyResult<DeviceKeySignature> result = signer.GetAwaiter().GetResult();
+                            if (result.Succeeded)
+                            {
+                                if (Verify(created.PublicKeySpki, payload, result.Value!.Der)) { signed++; } else { invalid++; }
+                            }
+                            else if (result.Error?.Category == DeviceKeyErrorCategory.KeyNotFound || result.Error?.Category == DeviceKeyErrorCategory.NotSupported)
+                            {
+                                refused++;
+                            }
+                            else
+                            {
+                                invalid++;
+                            }
+                        }
+                        catch (Exception)
+                        {
+                            thrown++;
+                        }
+                    }
+                    disposer.GetAwaiter().GetResult();
+                }
+                return new DisposeRaceOutcome(signed, refused, invalid, thrown);
+            })
+        .TheTest
+        .ShouldPass<DisposeRaceOutcome>((because, _, outcome) =>
+        {
+            because.ItsTrue($"no sign throws ({outcome.Thrown} did)", outcome.Thrown == 0);
+            because.ItsTrue($"every sign verifies, or is KeyNotFound or NotSupported ({outcome.Invalid} were none of these)", outcome.Invalid == 0);
+            because.ItsTrue($"all {RaceRounds * RaceSigners} signs are accounted for ({outcome.Signed} signed, {outcome.Refused} refused)", outcome.Signed + outcome.Refused == RaceRounds * RaceSigners);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void ReportAKeyThatFailsToSignAsAPlatformFailure()
+    {
+        When.A<GatedECDsa>("is a key that throws a CryptographicException when it signs",
+            () => new GatedECDsa { FailSigning = true },
+            (key) =>
+            {
+                using InMemoryDeviceKeyStore store = new InMemoryDeviceKeyStore(TimeProvider.System, () => key);
+                DeviceKeyInfo created = store.CreateAsync(new DeviceKeyCreateRequest { Scope = Scope, MinimumProtection = DeviceKeyProtection.Software }).GetAwaiter().GetResult().Value!;
+                key.Release.Set();
+                DeviceKeyResult<DeviceKeySignature> signed = store.SignAsync(created.Id, new byte[] { 1 }).GetAwaiter().GetResult();
+                return new FailedSignOutcome(signed.Succeeded, signed.Error?.Category);
+            })
+        .TheTest
+        .ShouldPass<FailedSignOutcome>((because, _, outcome) =>
+        {
+            because.ItsFalse("the sign did not succeed", outcome.Succeeded);
+            because.ItsTrue($"it is reported as PlatformFailure, not thrown ({outcome.Category})", outcome.Category == DeviceKeyErrorCategory.PlatformFailure);
         })
         .SoBeHappy()
         .UnlessItFailed();
@@ -1315,6 +1445,91 @@ public class DeviceKeyStoreShould : UnitTestMenuContainer
     private sealed record RaceOutcome(int Thrown, int Unexpected);
 
     private sealed record SignRaceOutcome(int Signed, int NotFound, int Invalid, int Thrown);
+
+    private sealed record HeldDeleteOutcome(bool Parked, bool DeleteWaited, bool SignVerifies, bool Deleted, bool DisposedDuringSign, bool Disposed, DeviceKeyErrorCategory? LaterSign);
+
+    private sealed record DisposeRaceOutcome(int Signed, int Refused, int Invalid, int Thrown);
+
+    private sealed record FailedSignOutcome(bool Succeeded, DeviceKeyErrorCategory? Category);
+
+    /// <summary>
+    /// A P-256 key for <see cref="InMemoryDeviceKeyStore"/> tests (bam.encryption#46): it delegates to a real key, parks
+    /// each sign until <see cref="Release"/> is set, and records whether it was disposed while a sign was inside it.
+    /// </summary>
+    private sealed class GatedECDsa : ECDsa
+    {
+        private readonly ECDsa _inner = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        private int _signing;
+
+        public GatedECDsa()
+        {
+            KeySizeValue = 256;
+            LegalKeySizesValue = new[] { new KeySizes(256, 256, 0) };
+        }
+
+        /// <summary>Set when a sign has entered the key.</summary>
+        public ManualResetEventSlim SignEntered { get; } = new ManualResetEventSlim(false);
+
+        /// <summary>Lets parked signs continue.</summary>
+        public ManualResetEventSlim Release { get; } = new ManualResetEventSlim(false);
+
+        /// <summary>Makes every sign throw a <see cref="CryptographicException"/>.</summary>
+        public bool FailSigning { get; set; }
+
+        public bool Disposed { get; private set; }
+
+        public bool DisposedDuringSign { get; private set; }
+
+        public override byte[] SignHash(byte[] hash)
+        {
+            Interlocked.Increment(ref _signing);
+            try
+            {
+                SignEntered.Set();
+                Release.Wait(TimeSpan.FromSeconds(30));
+                if (FailSigning)
+                {
+                    throw new CryptographicException("the test key refuses to sign");
+                }
+                return _inner.SignHash(hash);
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _signing);
+            }
+        }
+
+        public override bool VerifyHash(byte[] hash, byte[] signature) => _inner.VerifyHash(hash, signature);
+
+        public override ECParameters ExportParameters(bool includePrivateParameters) => _inner.ExportParameters(includePrivateParameters);
+
+        public override ECParameters ExportExplicitParameters(bool includePrivateParameters) => _inner.ExportExplicitParameters(includePrivateParameters);
+
+        public override void ImportParameters(ECParameters parameters) => _inner.ImportParameters(parameters);
+
+        public override void GenerateKey(ECCurve curve) => _inner.GenerateKey(curve);
+
+        protected override byte[] HashData(byte[] data, int offset, int count, HashAlgorithmName hashAlgorithm)
+        {
+            using IncrementalHash hasher = IncrementalHash.CreateHash(hashAlgorithm);
+            hasher.AppendData(data, offset, count);
+            return hasher.GetHashAndReset();
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && !Disposed)
+            {
+                if (Volatile.Read(ref _signing) > 0)
+                {
+                    DisposedDuringSign = true;
+                }
+                Disposed = true;
+                _inner.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+    }
 
     private sealed record BusyOutcome(int NotSupported, int Thrown, int Verified);
 
