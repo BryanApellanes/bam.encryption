@@ -18,6 +18,8 @@ public sealed class InMemoryDeviceKeyStore : IDeviceKeyStore, IDisposable
 
     private readonly TimeProvider _clock;
 
+    private readonly Func<ECDsa> _keyFactory;
+
     private volatile bool _disposed;
 
     /// <summary>
@@ -31,9 +33,20 @@ public sealed class InMemoryDeviceKeyStore : IDeviceKeyStore, IDisposable
     /// Creates an empty store.
     /// </summary>
     /// <param name="clock">The clock that stamps <see cref="DeviceKeyInfo.CreatedUtc"/>.</param>
-    public InMemoryDeviceKeyStore(TimeProvider clock)
+    public InMemoryDeviceKeyStore(TimeProvider clock) : this(clock, () => ECDsa.Create(ECCurve.NamedCurves.nistP256))
+    {
+    }
+
+    /// <summary>
+    /// Creates an empty store whose keys come from <paramref name="keyFactory"/>, so a test can hand it a key that
+    /// pauses while signing (bam.encryption#46).
+    /// </summary>
+    /// <param name="clock">The clock that stamps <see cref="DeviceKeyInfo.CreatedUtc"/>.</param>
+    /// <param name="keyFactory">Makes a new P-256 key for each create.</param>
+    internal InMemoryDeviceKeyStore(TimeProvider clock, Func<ECDsa> keyFactory)
     {
         _clock = clock ?? throw new ArgumentNullException(nameof(clock));
+        _keyFactory = keyFactory ?? throw new ArgumentNullException(nameof(keyFactory));
     }
 
     /// <inheritdoc />
@@ -58,7 +71,7 @@ public sealed class InMemoryDeviceKeyStore : IDeviceKeyStore, IDisposable
             return Task.FromResult(refused);
         }
         DeviceKeyId id = new DeviceKeyId(request.Scope, request.Alias ?? DeviceKeyId.NewAlias());
-        ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        ECDsa key = _keyFactory();
         DeviceKeyInfo info = CanonicalSpki.Describe(id, key.ExportSubjectPublicKeyInfo(), _clock.GetUtcNow(), DeviceKeyProtection.Software, request.Access);
         if (!_keys.TryAdd(id, new Entry(key, info)))
         {
@@ -80,16 +93,7 @@ public sealed class InMemoryDeviceKeyStore : IDeviceKeyStore, IDisposable
         {
             return Task.FromResult(DeviceKeyRequests.NotFound<DeviceKeySignature>(id));
         }
-        try
-        {
-            byte[] der = entry.Key.SignData(data, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence);
-            return Task.FromResult(DeviceKeyResult<DeviceKeySignature>.Success(new DeviceKeySignature { Id = id, Der = der }));
-        }
-        catch (Exception ex) when (ex is ObjectDisposedException || ex is CryptographicException)
-        {
-            // deleted while this call was signing (the handle is closed or already invalid)
-            return Task.FromResult(DeviceKeyRequests.NotFound<DeviceKeySignature>(id));
-        }
+        return Task.FromResult(entry.Sign(id, data));
     }
 
     /// <inheritdoc />
@@ -133,7 +137,7 @@ public sealed class InMemoryDeviceKeyStore : IDeviceKeyStore, IDisposable
         }
         if (_keys.TryRemove(id, out Entry? entry))
         {
-            entry.Key.Dispose();
+            entry.Retire();
             return Task.FromResult(DeviceKeyResult<bool>.Success(true));
         }
         return Task.FromResult(DeviceKeyResult<bool>.Success(false));
@@ -149,12 +153,69 @@ public sealed class InMemoryDeviceKeyStore : IDeviceKeyStore, IDisposable
         {
             if (_keys.TryRemove(id, out Entry? entry))
             {
-                entry.Key.Dispose();
+                entry.Retire();
             }
         }
     }
 
-    private sealed record Entry(ECDsa Key, DeviceKeyInfo Info);
+    /// <summary>
+    /// A stored key and its description. Signing with the key and retiring it take the same lock, so a sign and the
+    /// disposal of its key never overlap (bam.encryption#46): disposing a native key while another thread signs with
+    /// it isn't safe on every platform, and on Linux it failed with exceptions no catch could name.
+    /// </summary>
+    private sealed class Entry
+    {
+        private readonly Lock _gate = new Lock();
+        private readonly ECDsa _key;
+        private bool _retired;
+
+        public Entry(ECDsa key, DeviceKeyInfo info)
+        {
+            _key = key;
+            Info = info;
+        }
+
+        public DeviceKeyInfo Info { get; }
+
+        /// <summary>
+        /// Signs <paramref name="data"/>. A sign that finds the key already retired reports
+        /// <see cref="DeviceKeyErrorCategory.KeyNotFound"/>, as if it had lost the lookup; a key that fails to sign
+        /// reports <see cref="DeviceKeyErrorCategory.PlatformFailure"/>, as the TPM store does.
+        /// </summary>
+        public DeviceKeyResult<DeviceKeySignature> Sign(DeviceKeyId id, byte[] data)
+        {
+            lock (_gate)
+            {
+                if (_retired)
+                {
+                    return DeviceKeyRequests.NotFound<DeviceKeySignature>(id);
+                }
+                try
+                {
+                    byte[] der = _key.SignData(data, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence);
+                    return DeviceKeyResult<DeviceKeySignature>.Success(new DeviceKeySignature { Id = id, Der = der });
+                }
+                catch (CryptographicException ex)
+                {
+                    return DeviceKeyResult<DeviceKeySignature>.Failure(DeviceKeyErrorCategory.PlatformFailure, $"The key did not sign: {ex.Message}");
+                }
+            }
+        }
+
+        /// <summary>Marks the key retired and disposes it, once any sign in progress has finished.</summary>
+        public void Retire()
+        {
+            lock (_gate)
+            {
+                if (_retired)
+                {
+                    return;
+                }
+                _retired = true;
+                _key.Dispose();
+            }
+        }
+    }
 
     /// <summary>
     /// A copy of a stored description, so a caller that changes the returned <see cref="DeviceKeyInfo.PublicKeySpki"/>
