@@ -188,7 +188,12 @@ public class DeviceKeySignatureGeneratorShould : UnitTestMenuContainer
                 string duringThrown = Thrown(() => new DeviceKeySignatureGenerator(store, info, cancellationToken: during.Token).SignData(new byte[] { 1 }, HashAlgorithmName.SHA256), ex => duringCategory = (ex as DeviceKeySigningException)?.Error.Category);
                 clock.Stop();
                 store.HoldSigns = false;
-                return new CancelOutcome(beforeThrown, beforeCategory, duringThrown, duringCategory, clock.Elapsed);
+
+                store.LeakCancellation = true;
+                DeviceKeyErrorCategory? leakedCategory = null;
+                string leaked = Thrown(() => new DeviceKeySignatureGenerator(store, info).SignData(new byte[] { 1 }, HashAlgorithmName.SHA256), ex => leakedCategory = (ex as DeviceKeySigningException)?.Error.Category);
+                store.LeakCancellation = false;
+                return new CancelOutcome(beforeThrown, beforeCategory, duringThrown, duringCategory, clock.Elapsed, leaked, leakedCategory);
             })
             .TheTest
             .ShouldPass<CancelOutcome>((because, outcome) =>
@@ -196,6 +201,7 @@ public class DeviceKeySignatureGeneratorShould : UnitTestMenuContainer
                 because.ItsTrue($"a token cancelled before the call is DeviceKeySigningException Cancelled ({outcome.Before}, {outcome.BeforeCategory})", outcome.Before == nameof(DeviceKeySigningException) && outcome.BeforeCategory == DeviceKeyErrorCategory.Cancelled);
                 because.ItsTrue($"so is one cancelled during the call ({outcome.During}, {outcome.DuringCategory})", outcome.During == nameof(DeviceKeySigningException) && outcome.DuringCategory == DeviceKeyErrorCategory.Cancelled);
                 because.ItsTrue($"and the blocked call returns when cancelled, not when the store gives up ({outcome.DuringElapsed.TotalMilliseconds:F0} ms)", outcome.DuringElapsed < TimeSpan.FromSeconds(10));
+                because.ItsTrue($"a cancellation the store threw on its own, with the caller's token untouched, is a PlatformFailure ({outcome.Leaked}, {outcome.LeakedCategory})", outcome.Leaked == nameof(DeviceKeySigningException) && outcome.LeakedCategory == DeviceKeyErrorCategory.PlatformFailure);
             })
             .SoBeHappy()
             .UnlessItFailed();
@@ -281,7 +287,7 @@ public class DeviceKeySignatureGeneratorShould : UnitTestMenuContainer
                 using X509Certificate2 certificate = SelfIssued(new DeviceKeySignatureGenerator(store, CreateKey(store, "apart")), "CN=apart");
                 byte firstTbsByte = store.Signed[store.Signed.Count - 1][0];
                 string[] tags = TaggedPayload.Tags.Concat(new[] { TaggedPayload.SealedFrame, TaggedPayload.RequestProof }).ToArray();
-                string[] startingLikeDer = tags.Where(tag => Encoding.UTF8.GetBytes(tag)[0] == 0x30).ToArray();
+                string[] startingLikeDer = tags.Where(tag => Encoding.UTF8.GetBytes(tag)[0] == 0x30 || !tag.StartsWith("BAM-", StringComparison.Ordinal)).ToArray();
                 byte firstPayloadByte = TaggedPayload.Build(TaggedPayload.DeviceRenew, "alice", "fingerprint").Value![0];
                 return new ApartOutcome(firstTbsByte, tags.Length, startingLikeDer, firstPayloadByte);
             })
@@ -289,7 +295,7 @@ public class DeviceKeySignatureGeneratorShould : UnitTestMenuContainer
             .ShouldPass<ApartOutcome>((because, outcome) =>
             {
                 because.ItsTrue($"what the store signs for a certificate starts with the DER SEQUENCE byte (0x{outcome.FirstTbsByte:x2})", outcome.FirstTbsByte == 0x30);
-                because.ItsTrue($"no tag of the {outcome.TagCount} starts with that byte ({string.Join(", ", outcome.TagsStartingLikeDer)})", outcome.TagsStartingLikeDer.Length == 0);
+                because.ItsTrue($"every one of the {outcome.TagCount} tags starts with BAM-, never that byte ({string.Join(", ", outcome.TagsStartingLikeDer)})", outcome.TagsStartingLikeDer.Length == 0);
                 because.ItsTrue($"and a built payload starts with its tag (0x{outcome.FirstPayloadByte:x2})", outcome.FirstPayloadByte == (byte)'B');
             })
             .SoBeHappy()
@@ -319,6 +325,11 @@ public class DeviceKeySignatureGeneratorShould : UnitTestMenuContainer
                 finally
                 {
                     store.DeleteAsync(info.Id).GetAwaiter().GetResult();
+                    records.Refresh();
+                    if (records.Exists)
+                    {
+                        records.Delete(true);
+                    }
                 }
             })
             .TheTest
@@ -448,6 +459,9 @@ public class DeviceKeySignatureGeneratorShould : UnitTestMenuContainer
         /// <summary>When set, a signature waits until its token is cancelled, as a store showing a prompt would.</summary>
         public bool HoldSigns { get; set; }
 
+        /// <summary>When set, a signature throws a cancellation of the store's own, breaking the store contract.</summary>
+        public bool LeakCancellation { get; set; }
+
         public Task<DeviceKeyCapabilities> GetCapabilitiesAsync(CancellationToken cancellationToken = default)
         {
             return _inner.GetCapabilitiesAsync(cancellationToken);
@@ -464,6 +478,11 @@ public class DeviceKeySignatureGeneratorShould : UnitTestMenuContainer
             {
                 Calls.Add(nameof(SignAsync));
                 Signed.Add((byte[])data.Clone());
+            }
+
+            if (LeakCancellation)
+            {
+                return Task.FromCanceled<DeviceKeyResult<DeviceKeySignature>>(new CancellationToken(true));
             }
 
             return HoldSigns ? HeldAsync(cancellationToken) : _inner.SignAsync(id, data, promptReason, cancellationToken);
@@ -506,7 +525,7 @@ public class DeviceKeySignatureGeneratorShould : UnitTestMenuContainer
 
     private sealed record MalformedOutcome(string TrailingCtor, string ExplicitCtor, string ExplicitMessage, DeviceKeyErrorCategory? ExplicitLookup);
 
-    private sealed record CancelOutcome(string Before, DeviceKeyErrorCategory? BeforeCategory, string During, DeviceKeyErrorCategory? DuringCategory, TimeSpan DuringElapsed);
+    private sealed record CancelOutcome(string Before, DeviceKeyErrorCategory? BeforeCategory, string During, DeviceKeyErrorCategory? DuringCategory, TimeSpan DuringElapsed, string Leaked, DeviceKeyErrorCategory? LeakedCategory);
 
     private sealed record ContextOutcome(string PromptingOnUi, string QuietOnUi, string PromptingOffUi);
 

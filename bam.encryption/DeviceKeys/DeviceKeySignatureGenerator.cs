@@ -54,7 +54,10 @@ public sealed class DeviceKeySignatureGenerator : X509SignatureGenerator
     /// <summary>Creates a generator that signs with the device key <paramref name="key"/> describes.</summary>
     /// <param name="store">The store that holds the key.</param>
     /// <param name="key">The key, as the store described it. The generator keeps its own copy of
-    /// <see cref="DeviceKeyInfo.PublicKeySpki"/>, which becomes the generator's public key.</param>
+    /// <see cref="DeviceKeyInfo.PublicKeySpki"/>, which becomes the generator's public key. Pass the
+    /// <see cref="DeviceKeyInfo"/> the store returned (or use <see cref="ForKeyAsync"/>), not one built by hand: the
+    /// UI-thread guard in <see cref="SignData"/> relies on its <see cref="DeviceKeyInfo.Access"/>, and a hand-built
+    /// one defaults to <see cref="DeviceKeyAccess.None"/>.</param>
     /// <param name="promptReason">The reason shown if the key needs a user-presence prompt; optional.</param>
     /// <param name="cancellationToken">Bounds every signature the generator asks the store for.</param>
     /// <exception cref="ArgumentNullException"><paramref name="store"/> or <paramref name="key"/> is null.</exception>
@@ -154,9 +157,15 @@ public sealed class DeviceKeySignatureGenerator : X509SignatureGenerator
         {
             signed = Task.Run(() => _store.SignAsync(_id, data, _promptReason, token)).GetAwaiter().GetResult();
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
             throw new DeviceKeySigningException(_id, new DeviceKeyError(DeviceKeyErrorCategory.Cancelled, "The signature was cancelled."));
+        }
+        catch (OperationCanceledException ex)
+        {
+            // The generator's token wasn't cancelled, so the store cancelled something of its own (a timeout, say)
+            // and threw instead of returning a failure: report it as the platform failure it is, not a cancelled prompt.
+            throw new DeviceKeySigningException(_id, new DeviceKeyError(DeviceKeyErrorCategory.PlatformFailure, $"The store cancelled the signature itself ({ex.Message})."));
         }
 
         if (!signed.Succeeded || signed.Value is null)
