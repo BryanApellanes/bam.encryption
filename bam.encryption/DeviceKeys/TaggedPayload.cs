@@ -1,4 +1,4 @@
-using System.Security.Cryptography;
+﻿using System.Security.Cryptography;
 using System.Text;
 
 namespace Bam.Encryption.DeviceKeys;
@@ -12,6 +12,12 @@ namespace Bam.Encryption.DeviceKeys;
 /// Format: UTF-8, the tag first, then one field per line, separated by <c>\n</c>, with no trailing newline (the
 /// format bam.protocol's <c>CanonicalRequest</c> uses). Fields are used exactly as given, never re-formatted, and
 /// may not contain control characters, which would make the line framing ambiguous.
+/// <para>
+/// Device keys sign one other kind of bytes: the DER <c>TBSCertificate</c> of an X.509 certificate, through
+/// <see cref="DeviceKeySignatureGenerator"/> (bam.encryption#43). DER starts that with a SEQUENCE, byte <c>0x30</c>,
+/// and every tag here starts with <c>BAM-</c> (byte <c>0x42</c>), so a payload can't be read as a certificate or a
+/// certificate as a payload. A new tag must keep that true; <c>DeviceKeySignatureGeneratorShould</c> pins it.
+/// </para>
 /// </remarks>
 public static class TaggedPayload
 {
