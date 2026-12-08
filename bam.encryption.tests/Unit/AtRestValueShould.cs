@@ -227,6 +227,45 @@ public class AtRestValueShould : UnitTestMenuContainer
         .UnlessItFailed();
     }
 
+    [UnitTest]
+    public void LeaveTheStoragesOwnArraysAlone()
+    {
+        When.A<ReferenceKeyStorage>("creates and gets a key over a storage that keeps and returns the very arrays it is given",
+            () => new ReferenceKeyStorage(),
+            (storage) =>
+            {
+                NamedKeyStorageAtRestKeySource referenced = new NamedKeyStorageAtRestKeySource(storage);
+                string storedName = NamedKeyStorageAtRestKeySource.KeyNamePrefix + "profiles";
+                referenced.CreateKey("profiles");
+                bool nonZeroAfterCreate = storage.GetNamedKey(storedName)!.Any(value => value != 0);
+                byte[] sealedValue;
+                using (AeadKey first = referenced.GetKey("profiles")!)
+                {
+                    sealedValue = AtRestValue.Seal(first, KnownPlaintext, KnownAssociatedData);
+                }
+                bool nonZeroAfterGet = storage.GetNamedKey(storedName)!.Any(value => value != 0);
+                bool opensWithSecondGet;
+                using (AeadKey second = referenced.GetKey("profiles")!)
+                {
+                    opensWithSecondGet = AtRestValue.Open(second, sealedValue, KnownAssociatedData).Succeeded;
+                }
+                bool createdAgain = referenced.CreateKey("profiles");
+                bool nonZeroAfterSecondCreate = storage.GetNamedKey(storedName)!.Any(value => value != 0);
+                return new ReferenceOutcome(nonZeroAfterCreate, nonZeroAfterGet, opensWithSecondGet, createdAgain, nonZeroAfterSecondCreate);
+            })
+        .TheTest
+        .ShouldPass<ReferenceOutcome>((because, _, outcome) =>
+        {
+            because.ItsTrue("the stored key is not zeros after it is created", outcome.NonZeroAfterCreate);
+            because.ItsTrue("nor after it is read", outcome.NonZeroAfterGet);
+            because.ItsTrue("a value sealed with one get opens with the next", outcome.OpensWithSecondGet);
+            because.ItsTrue("creating it again reports that one was already there", !outcome.CreatedAgain);
+            because.ItsTrue("the stored key is still intact after that", outcome.NonZeroAfterSecondCreate);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
     private static byte[] BouncyCastleSeal(byte[] key, byte[] nonce, byte[] plaintext, byte[] associatedData)
     {
         GcmBlockCipher cipher = new GcmBlockCipher(new AesEngine());
@@ -243,6 +282,23 @@ public class AtRestValueShould : UnitTestMenuContainer
         first.CopyTo(result, 0);
         second.CopyTo(result, first.Length);
         return result;
+    }
+
+    /// <summary>Keeps the caller's array and hands back that same array, as bam.protocol's test storage does.</summary>
+    private sealed class ReferenceKeyStorage : INamedKeyStorage
+    {
+        private readonly Dictionary<string, byte[]> _keys = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+
+        public bool SaveNamedKey(string keyName, byte[] keyBytes)
+        {
+            _keys[keyName] = keyBytes;
+            return true;
+        }
+
+        public byte[]? GetNamedKey(string name)
+        {
+            return _keys.TryGetValue(name, out byte[]? key) ? key : null;
+        }
     }
 
     private sealed class MemoryKeyStorage : INamedKeyStorage
@@ -278,6 +334,8 @@ public class AtRestValueShould : UnitTestMenuContainer
         AtRestOpenStatus Version2,
         AtRestOpenStatus Version255,
         AtRestOpenStatus LoneVersion);
+
+    private sealed record ReferenceOutcome(bool NonZeroAfterCreate, bool NonZeroAfterGet, bool OpensWithSecondGet, bool CreatedAgain, bool NonZeroAfterSecondCreate);
 
     private sealed record KeySourceOutcome(bool MissingIsNull, bool Created, bool CreatedAgain, bool OpensWithSecondGet, string? DamagedError, bool DamagedLeftAlone);
 }

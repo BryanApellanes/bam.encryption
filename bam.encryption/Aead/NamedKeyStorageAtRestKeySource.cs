@@ -11,6 +11,9 @@ namespace Bam.Encryption;
 /// <see cref="INamedKeyStorage"/> has no create-if-absent, so two processes creating the same name at once could
 /// each save a key, and the values one sealed would then not open. Create keys as a deployment step, from one place,
 /// not lazily from every process that seals.
+/// <para>Arrays returned by <see cref="INamedKeyStorage.GetNamedKey"/> and given to
+/// <see cref="INamedKeyStorage.SaveNamedKey"/> may be the storage's own (an in-memory storage can keep the reference),
+/// so this class never clears them: clearing one would wipe the stored key.</para>
 /// </remarks>
 public sealed class NamedKeyStorageAtRestKeySource : IAtRestKeySource
 {
@@ -41,18 +44,12 @@ public sealed class NamedKeyStorageAtRestKeySource : IAtRestKeySource
         {
             return null;
         }
-        try
+        if (stored.Length != AeadKey.KeyLength)
         {
-            if (stored.Length != AeadKey.KeyLength)
-            {
-                throw new InvalidOperationException($"The stored at-rest key '{keyName}' is {stored.Length} bytes, not {AeadKey.KeyLength}; restore it rather than replacing it.");
-            }
-            return new AeadKey(stored);
+            throw new InvalidOperationException($"The stored at-rest key '{keyName}' is {stored.Length} bytes, not {AeadKey.KeyLength}; restore it rather than replacing it.");
         }
-        finally
-        {
-            CryptographicOperations.ZeroMemory(stored);
-        }
+        // AeadKey copies the bytes. The array itself may be the storage's own, so it is never cleared here.
+        return new AeadKey(stored);
     }
 
     /// <inheritdoc />
@@ -64,25 +61,17 @@ public sealed class NamedKeyStorageAtRestKeySource : IAtRestKeySource
         string storedName = KeyNamePrefix + keyName;
         lock (_sync)
         {
-            byte[]? existing = _storage.GetNamedKey(storedName);
-            if (existing is not null)
+            if (_storage.GetNamedKey(storedName) is not null)
             {
-                CryptographicOperations.ZeroMemory(existing);
                 return false;
             }
+            // Handed over: the storage may keep this very array, so it is not cleared afterwards.
             byte[] key = RandomNumberGenerator.GetBytes(AeadKey.KeyLength);
-            try
+            if (!_storage.SaveNamedKey(storedName, key))
             {
-                if (!_storage.SaveNamedKey(storedName, key))
-                {
-                    throw new InvalidOperationException($"The at-rest key '{keyName}' could not be persisted.");
-                }
-                return true;
+                throw new InvalidOperationException($"The at-rest key '{keyName}' could not be persisted.");
             }
-            finally
-            {
-                CryptographicOperations.ZeroMemory(key);
-            }
+            return true;
         }
     }
 }
