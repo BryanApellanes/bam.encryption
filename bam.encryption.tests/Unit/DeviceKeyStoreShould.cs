@@ -221,6 +221,9 @@ public class DeviceKeyStoreShould : UnitTestMenuContainer
                     Encoding.UTF8.GetString(payload),
                     TaggedPayload.Build(tag, "alice", "line\nbreak").Error?.Category,
                     TaggedPayload.Build(tag, "tab\there").Error?.Category,
+                    TaggedPayload.Tags.SelectMany(each => new[] { TaggedPayload.Build(each, "alice", "line" + (char)0x2028 + "separator"), TaggedPayload.Build(each, "paragraph" + (char)0x2029 + "separator") }).Count(built => built.Error?.Category == DeviceKeyErrorCategory.InvalidRequest && built.Error.Message.Contains("line or paragraph separator", StringComparison.Ordinal)),
+                    TaggedPayload.Tags.SelectMany(each => new[] { TaggedPayload.Build(each, "alice", "line" + " " + "separator"), TaggedPayload.Build(each, "paragraph" + " " + "separator") }).Count(built => built.Succeeded),
+                    TaggedPayload.Tags.Count * 2,
                     TaggedPayload.Build(TaggedPayload.RequestProof, "x").Error?.Category,
                     TaggedPayload.Build("BAM-DEVICE-KEY-2", "x").Error?.Category,
                     TaggedPayload.ChallengeFor(payload) == Convert.ToBase64String(SHA256.HashData(payload)).TrimEnd('=').Replace('+', '-').Replace('/', '_'));
@@ -231,6 +234,8 @@ public class DeviceKeyStoreShould : UnitTestMenuContainer
             because.ItsTrue("the tag comes first, fields follow one per line, no trailing newline", outcome.Text == "BAM-DEVICE-PAIR-1\nalice\nABCD-EFGH\nBryan's laptop");
             because.ItsTrue("a newline in a field is refused", outcome.NewLine == DeviceKeyErrorCategory.InvalidRequest);
             because.ItsTrue("any control character is refused", outcome.Tab == DeviceKeyErrorCategory.InvalidRequest);
+            because.ItsTrue($"U+2028 and U+2029 are refused for every tag, as separators ({outcome.SeparatorsRefused} of {outcome.SeparatorCases})", outcome.SeparatorsRefused == outcome.SeparatorCases && outcome.SeparatorCases > 0);
+            because.ItsTrue($"and the same fields with a space instead build for every tag, so it's the separator being refused ({outcome.ControlsBuilt} of {outcome.SeparatorCases})", outcome.ControlsBuilt == outcome.SeparatorCases);
             because.ItsTrue("the request-proof tag cannot be built here", outcome.RequestProof == DeviceKeyErrorCategory.InvalidRequest);
             because.ItsTrue("an unknown tag is refused", outcome.Unknown == DeviceKeyErrorCategory.InvalidRequest);
             because.ItsTrue("the challenge is base64url of the payload's SHA-256", outcome.ChallengeMatches);
@@ -1357,7 +1362,7 @@ public class DeviceKeyStoreShould : UnitTestMenuContainer
 
     private sealed record AccountPayloadOutcome(string Entry, string Profile, DeviceKeyErrorCategory? EntryNewLine, DeviceKeyErrorCategory? ProfileControl, bool BothListed, bool TagsDistinct);
 
-    private sealed record PayloadOutcome(string Text, DeviceKeyErrorCategory? NewLine, DeviceKeyErrorCategory? Tab, DeviceKeyErrorCategory? RequestProof, DeviceKeyErrorCategory? Unknown, bool ChallengeMatches);
+    private sealed record PayloadOutcome(string Text, DeviceKeyErrorCategory? NewLine, DeviceKeyErrorCategory? Tab, int SeparatorsRefused, int ControlsBuilt, int SeparatorCases, DeviceKeyErrorCategory? RequestProof, DeviceKeyErrorCategory? Unknown, bool ChallengeMatches);
 
     private sealed record TpmOutcome(DeviceKeyErrorCategory? StrongBox, bool NoAttestation, DeviceKeyProtection Protection, bool Verified, int Listed, bool Deleted, DeviceKeyErrorCategory? AfterDelete);
 
