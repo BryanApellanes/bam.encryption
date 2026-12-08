@@ -1207,6 +1207,22 @@ public class DeviceKeyStoreShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void WaitLongerForAClaimThanACreatorCanHoldIt()
+    {
+        When.A<TpmGateSettings>("compares the default claim wait with the longest a creator can hold the claim",
+            () => TpmGateSettings.Default,
+            (settings) => new ClaimWaitOutcome(settings.ClaimTimeout, settings.ClaimHoldLimit))
+        .TheTest
+        .ShouldPass<ClaimWaitOutcome>((because, _, outcome) =>
+        {
+            because.ItsTrue($"the claim wait ({outcome.ClaimTimeout}) outlasts a creator queued on a busy gate ({outcome.HoldLimit})", outcome.ClaimTimeout > outcome.HoldLimit);
+            because.ItsTrue($"it leaves at least five seconds for the TPM work done under the gate ({outcome.ClaimTimeout - outcome.HoldLimit})", outcome.ClaimTimeout - outcome.HoldLimit >= TimeSpan.FromSeconds(5));
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     public void WaitForAHeldClaimThenFailWithoutCreating()
     {
@@ -1216,7 +1232,10 @@ public class DeviceKeyStoreShould : UnitTestMenuContainer
 
         DirectoryInfo records = new DirectoryInfo(Path.Combine(Path.GetTempPath(), "bam-devicekeys-" + Guid.NewGuid().ToString("N")));
         When.A<WindowsTpmDeviceKeyStore>("creates an id whose claim another thread holds, then again after it lets go",
-            () => new WindowsTpmDeviceKeyStore(records, TimeProvider.System, TestGate()),
+            // The real gate and the remembered probe, with only the claim wait shortened. A private test gate would
+            // keep this store's TPM calls from queueing behind other bam processes, and with the probe re-run on
+            // every call a busy provider made GetAsync answer NotSupported (bam.encryption#42).
+            () => new WindowsTpmDeviceKeyStore(records, TimeProvider.System, TpmGateSettings.Default with { ClaimTimeout = TimeSpan.FromMilliseconds(300) }),
             (store) =>
             {
                 DeviceKeyId id = new DeviceKeyId("test." + DeviceKeyId.NewAlias(), "k1");
@@ -1379,6 +1398,8 @@ public class DeviceKeyStoreShould : UnitTestMenuContainer
     private sealed record GateOutcome(bool ListSucceeded, DeviceKeyErrorCategory? ListCategory, bool Supported, TimeSpan Took);
 
     private sealed record ClaimOutcome(DeviceKeyErrorCategory? WhileHeld, DeviceKeyErrorCategory? AfterHeld, bool CreatedAfterRelease);
+
+    private sealed record ClaimWaitOutcome(TimeSpan ClaimTimeout, TimeSpan HoldLimit);
 
     /// <summary>
     /// A named mutex held by its own thread until disposed, the way another process would hold it. A mutex belongs

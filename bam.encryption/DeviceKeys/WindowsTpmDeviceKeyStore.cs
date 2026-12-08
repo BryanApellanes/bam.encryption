@@ -47,13 +47,15 @@ public sealed class WindowsTpmDeviceKeyStore : IDeviceKeyStore
 
     private const int ProbeAttempts = 10;
 
-    private const int TpmAttempts = 3;
+    /// <summary>How many times a TPM call is tried when the provider reports itself not ready.</summary>
+    internal const int TpmAttempts = 3;
 
     private static readonly IReadOnlyList<DeviceKeyAccess> Supported = Array.AsReadOnly(new[] { DeviceKeyAccess.None });
 
     private static readonly TimeSpan ProbeDelay = TimeSpan.FromMilliseconds(200);
 
-    private static readonly TimeSpan RetryDelay = TimeSpan.FromMilliseconds(100);
+    /// <summary>The pause between TPM tries (see <see cref="TpmAttempts"/>).</summary>
+    internal static readonly TimeSpan RetryDelay = TimeSpan.FromMilliseconds(100);
 
     private static volatile bool _providerWorked;
 
@@ -305,7 +307,8 @@ public sealed class WindowsTpmDeviceKeyStore : IDeviceKeyStore
     {
         // The claim is a named mutex on the key name, so it holds across store instances, record directories and the
         // processes of this logon session. Whoever holds it is the only caller that may create, or roll back, this
-        // key. A caller that finds it taken waits briefly and then answers from the TPM.
+        // key. A caller that finds it taken waits for it, long enough to outlast a creator queued on a busy gate
+        // (TpmGateSettings.ClaimHoldLimit), and then answers from the TPM.
         Mutex claim;
         try
         {
@@ -699,10 +702,28 @@ public sealed class WindowsTpmDeviceKeyStore : IDeviceKeyStore
 /// </summary>
 /// <param name="GateName">The named mutex every TPM call takes.</param>
 /// <param name="GateTimeout">How long a call waits for the gate.</param>
-/// <param name="ClaimTimeout">How long a create waits for another creator of the same id.</param>
+/// <param name="ClaimTimeout">How long a create waits for another creator of the same id. It must outlast the longest
+/// time a creator can hold the claim (<see cref="ClaimHoldLimit"/>), or a caller that lost the race gives up while the
+/// winner is still waiting for a busy gate, and reports a failure where it should report
+/// <see cref="DeviceKeyErrorCategory.AlreadyExists"/> (bam.encryption#42).</param>
 /// <param name="RememberProbe">Whether a working provider is remembered for the process; false makes every call probe.</param>
 internal sealed record TpmGateSettings(string GateName, TimeSpan GateTimeout, TimeSpan ClaimTimeout, bool RememberProbe)
 {
-    /// <summary>The settings every real store uses.</summary>
-    public static TpmGateSettings Default { get; } = new TpmGateSettings(@"Local\bam.devicekey.tpm-gate", TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(5), true);
+    private static readonly TimeSpan DefaultGateTimeout = TimeSpan.FromSeconds(10);
+
+    /// <summary>The settings every real store uses. The claim wait is the hold limit plus five seconds for the
+    /// TPM work done under the gate, across every try.</summary>
+    public static TpmGateSettings Default { get; } = new TpmGateSettings(@"Local\bam.devicekey.tpm-gate", DefaultGateTimeout, HoldLimitFor(DefaultGateTimeout) + TimeSpan.FromSeconds(5), true);
+
+    /// <summary>
+    /// The longest a creator can hold the claim while waiting on the gate: every try waits up to
+    /// <see cref="GateTimeout"/> for it, with <see cref="WindowsTpmDeviceKeyStore.RetryDelay"/> between tries. The TPM
+    /// work done under the gate comes on top.
+    /// </summary>
+    public TimeSpan ClaimHoldLimit => HoldLimitFor(GateTimeout);
+
+    private static TimeSpan HoldLimitFor(TimeSpan gateTimeout)
+    {
+        return gateTimeout * WindowsTpmDeviceKeyStore.TpmAttempts + WindowsTpmDeviceKeyStore.RetryDelay * (WindowsTpmDeviceKeyStore.TpmAttempts - 1);
+    }
 }
