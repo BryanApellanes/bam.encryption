@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -11,7 +12,10 @@ namespace Bam.Encryption.DeviceKeys;
 /// <remarks>
 /// Format: UTF-8, the tag first, then one field per line, separated by <c>\n</c>, with no trailing newline (the
 /// format bam.protocol's <c>CanonicalRequest</c> uses). Fields are used exactly as given, never re-formatted, and
-/// may not contain control characters, which would make the line framing ambiguous.
+/// may not contain control characters, which would make the line framing ambiguous, nor the line and paragraph
+/// separators U+2028 and U+2029: they can't break the framing, which splits only on <c>\n</c>, but a screen that shows a
+/// payload's fields before someone approves a signature could render one as a line break and make one field look like
+/// two (bam.encryption#41).
 /// <para>
 /// Device keys sign one other kind of bytes: the DER <c>TBSCertificate</c> of an X.509 certificate, through
 /// <see cref="DeviceKeySignatureGenerator"/> (bam.encryption#43). DER starts that with a SEQUENCE, byte <c>0x30</c>,
@@ -64,7 +68,8 @@ public static class TaggedPayload
     /// <param name="tag">One of <see cref="Tags"/>.</param>
     /// <param name="fields">The fields, in the order the payload's definition lists them.</param>
     /// <returns>The payload's bytes, or <see cref="DeviceKeyErrorCategory.InvalidRequest"/> for an unknown tag, a null
-    /// field, a field with a control character, or a field that is not valid UTF-16 (a lone surrogate).</returns>
+    /// field, a field with a control character or a line or paragraph separator (U+2028, U+2029), or a field that is
+    /// not valid UTF-16 (a lone surrogate).</returns>
     public static DeviceKeyResult<byte[]> Build(string tag, params string[] fields)
     {
         if (tag == null || !SignedTags.Contains(tag, StringComparer.Ordinal))
@@ -85,6 +90,10 @@ public static class TaggedPayload
             if (field.Any(char.IsControl))
             {
                 return DeviceKeyResult<byte[]>.Failure(DeviceKeyErrorCategory.InvalidRequest, $"Field {index + 1} contains a control character.");
+            }
+            if (field.Any(IsLineOrParagraphSeparator))
+            {
+                return DeviceKeyResult<byte[]>.Failure(DeviceKeyErrorCategory.InvalidRequest, $"Field {index + 1} contains a line or paragraph separator.");
             }
             if (HasLoneSurrogate(field))
             {
@@ -107,6 +116,14 @@ public static class TaggedPayload
         ArgumentNullException.ThrowIfNull(payload);
         return SHA256.HashData(payload).ToBase64UrlEncoded();
     }
+    // U+2028 and U+2029 are the only characters in the Unicode categories Zl and Zp. They aren't control characters,
+    // so char.IsControl lets them through.
+    private static bool IsLineOrParagraphSeparator(char character)
+    {
+        UnicodeCategory category = CharUnicodeInfo.GetUnicodeCategory(character);
+        return category == UnicodeCategory.LineSeparator || category == UnicodeCategory.ParagraphSeparator;
+    }
+
 
     private static bool HasLoneSurrogate(string field)
     {
