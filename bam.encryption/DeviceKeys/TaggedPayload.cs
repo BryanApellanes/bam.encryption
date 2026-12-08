@@ -78,9 +78,10 @@ public static class TaggedPayload
     public static IReadOnlyList<string> Tags => SignedTags;
 
     /// <summary>
-    /// The tags other code builds and signs, never <see cref="Build"/>: listed here so every <c>BAM-</c> tag lives in one
-    /// place and none collides with another or with DER. <see cref="Build"/> refuses each one. Some are signed by keys
-    /// other than device keys, and some (the request proofs) by device keys through bam.protocol.
+    /// The tags other code builds, never <see cref="Build"/>: listed here so every <c>BAM-</c> tag lives in one place
+    /// and none collides with another or with DER. <see cref="Build"/> refuses each one. Most are signed, some by keys
+    /// other than device keys and some (the request proofs) by device keys through bam.protocol; the sealed-frame label
+    /// is never signed, only used as a prefix.
     /// </summary>
     public static IReadOnlyList<string> ReservedTags => Reserved;
 
