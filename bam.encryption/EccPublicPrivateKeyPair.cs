@@ -81,8 +81,10 @@ public class EccPublicPrivateKeyPair : IEccKeySource, IDisposable
     {
         IBasicAgreement agreement = AgreementUtilities.GetBasicAgreement("ECDH");
         agreement.Init(AsymmetricCipherKeyPair.Private);
-        BigInteger sharedSecret1 = agreement.CalculateAgreement(otherPublicKey);
-        return sharedSecret1.ToByteArrayUnsigned();
+        BigInteger sharedSecret = agreement.CalculateAgreement(otherPublicKey);
+        // Always the field size (32 bytes for P-256): ToByteArrayUnsigned drops leading zero bytes, which gave a 31-byte
+        // AES key about once in 256 agreements (bam.encryption#62).
+        return Org.BouncyCastle.Utilities.BigIntegers.AsUnsignedByteArray(agreement.GetFieldSize(), sharedSecret);
     }
     
     /// <summary>
