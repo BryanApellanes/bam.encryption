@@ -116,6 +116,7 @@ public static class TaggedPayload
         ArgumentNullException.ThrowIfNull(payload);
         return SHA256.HashData(payload).ToBase64UrlEncoded();
     }
+
     // U+2028 and U+2029 are the only characters in the Unicode categories Zl and Zp. They aren't control characters,
     // so char.IsControl lets them through.
     private static bool IsLineOrParagraphSeparator(char character)
@@ -123,7 +124,6 @@ public static class TaggedPayload
         UnicodeCategory category = CharUnicodeInfo.GetUnicodeCategory(character);
         return category == UnicodeCategory.LineSeparator || category == UnicodeCategory.ParagraphSeparator;
     }
-
 
     private static bool HasLoneSurrogate(string field)
     {
