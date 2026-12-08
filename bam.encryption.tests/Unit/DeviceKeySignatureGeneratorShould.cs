@@ -1,6 +1,7 @@
 using System.Formats.Asn1;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Text;
 using Bam.Encryption.DeviceKeys;
 using Bam.Test;
 
@@ -118,12 +119,7 @@ public class DeviceKeySignatureGeneratorShould : UnitTestMenuContainer
                 DeviceKeyErrorCategory? deletedCategory = null;
                 string deleted = Thrown(() => SelfIssued(generator, "CN=gone").Dispose(), ex => deletedCategory = (ex as DeviceKeySigningException)?.Error.Category);
 
-                using CancellationTokenSource cancelled = new CancellationTokenSource();
-                cancelled.Cancel();
-                DeviceKeySignatureGenerator cancelledGenerator = new DeviceKeySignatureGenerator(store, CreateKey(store, "cancelled"), cancellationToken: cancelled.Token);
-                string cancel = Thrown(() => cancelledGenerator.SignData(new byte[] { 1 }, HashAlgorithmName.SHA256));
-
-                return new RefusalOutcome(sha384Sign, sha384Identifier, p384Ctor, p384Lookup, rsaCtor, emptyCtor, missing, deleted, deletedCategory, cancel);
+                return new RefusalOutcome(sha384Sign, sha384Identifier, p384Ctor, p384Lookup, rsaCtor, emptyCtor, missing, deleted, deletedCategory);
             })
             .TheTest
             .ShouldPass<RefusalOutcome>((because, outcome) =>
@@ -136,7 +132,165 @@ public class DeviceKeySignatureGeneratorShould : UnitTestMenuContainer
                 because.ItsTrue($"a key with no public key is refused ({outcome.EmptyCtor})", outcome.EmptyCtor == nameof(ArgumentException));
                 because.ItsTrue($"a missing key is the store's KeyNotFound ({outcome.Missing})", outcome.Missing == DeviceKeyErrorCategory.KeyNotFound);
                 because.ItsTrue($"issuing with a deleted key throws DeviceKeySigningException ({outcome.Deleted}, {outcome.DeletedCategory})", outcome.Deleted == nameof(DeviceKeySigningException) && outcome.DeletedCategory == DeviceKeyErrorCategory.KeyNotFound);
-                because.ItsTrue($"a cancelled token cancels the signature ({outcome.Cancelled})", outcome.Cancelled == nameof(TaskCanceledException) || outcome.Cancelled == nameof(OperationCanceledException));
+            })
+            .SoBeHappy()
+            .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void RefuseAKeyWithTrailingBytesOrExplicitCurveParameters()
+    {
+        When.A<RecordingDeviceKeyStore>("is given a P-256 key with a byte appended, and a P-256 key whose curve is spelled out as explicit parameters",
+            () => new RecordingDeviceKeyStore(new InMemoryDeviceKeyStore()),
+            store =>
+            {
+                DeviceKeyInfo info = CreateKey(store, "malformed");
+                byte[] trailing = info.PublicKeySpki.Concat(new byte[] { 0 }).ToArray();
+                string trailingCtor = Thrown(() => new DeviceKeySignatureGenerator(store, new DeviceKeyInfo { Id = new DeviceKeyId(Scope, "trailing"), PublicKeySpki = trailing }));
+
+                DeviceKeyInfo explicitInfo = new DeviceKeyInfo { Id = new DeviceKeyId(Scope, "explicit"), PublicKeySpki = ExplicitCurveSpki() };
+                string explicitMessage = string.Empty;
+                string explicitCtor = Thrown(() => new DeviceKeySignatureGenerator(store, explicitInfo), ex => explicitMessage = ex.Message);
+                store.Substitute = explicitInfo;
+                DeviceKeyErrorCategory? explicitLookup = DeviceKeySignatureGenerator.ForKeyAsync(store, explicitInfo.Id).GetAwaiter().GetResult().Error?.Category;
+                store.Substitute = null;
+                return new MalformedOutcome(trailingCtor, explicitCtor, explicitMessage, explicitLookup);
+            })
+            .TheTest
+            .ShouldPass<MalformedOutcome>((because, outcome) =>
+            {
+                because.ItsTrue($"trailing bytes are refused at construction ({outcome.TrailingCtor})", outcome.TrailingCtor == nameof(ArgumentException));
+                because.ItsTrue($"explicit curve parameters are refused at construction ({outcome.ExplicitCtor}: {outcome.ExplicitMessage})", outcome.ExplicitCtor == nameof(ArgumentException) && outcome.ExplicitMessage.Contains("explicit parameters", StringComparison.Ordinal));
+                because.ItsTrue($"and found by id they are InvalidRequest ({outcome.ExplicitLookup})", outcome.ExplicitLookup == DeviceKeyErrorCategory.InvalidRequest);
+            })
+            .SoBeHappy()
+            .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void ReportACancelledSignatureTheSameWayBeforeAndDuringTheCall()
+    {
+        When.A<RecordingDeviceKeyStore>("signs with a token cancelled before the call, and with one cancelled while the store is still signing",
+            () => new RecordingDeviceKeyStore(new InMemoryDeviceKeyStore()),
+            store =>
+            {
+                DeviceKeyInfo info = CreateKey(store, "cancelled");
+                using CancellationTokenSource before = new CancellationTokenSource();
+                before.Cancel();
+                DeviceKeyErrorCategory? beforeCategory = null;
+                string beforeThrown = Thrown(() => new DeviceKeySignatureGenerator(store, info, cancellationToken: before.Token).SignData(new byte[] { 1 }, HashAlgorithmName.SHA256), ex => beforeCategory = (ex as DeviceKeySigningException)?.Error.Category);
+
+                store.HoldSigns = true;
+                using CancellationTokenSource during = new CancellationTokenSource();
+                during.CancelAfter(TimeSpan.FromMilliseconds(200));
+                DeviceKeyErrorCategory? duringCategory = null;
+                System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
+                string duringThrown = Thrown(() => new DeviceKeySignatureGenerator(store, info, cancellationToken: during.Token).SignData(new byte[] { 1 }, HashAlgorithmName.SHA256), ex => duringCategory = (ex as DeviceKeySigningException)?.Error.Category);
+                clock.Stop();
+                store.HoldSigns = false;
+                return new CancelOutcome(beforeThrown, beforeCategory, duringThrown, duringCategory, clock.Elapsed);
+            })
+            .TheTest
+            .ShouldPass<CancelOutcome>((because, outcome) =>
+            {
+                because.ItsTrue($"a token cancelled before the call is DeviceKeySigningException Cancelled ({outcome.Before}, {outcome.BeforeCategory})", outcome.Before == nameof(DeviceKeySigningException) && outcome.BeforeCategory == DeviceKeyErrorCategory.Cancelled);
+                because.ItsTrue($"so is one cancelled during the call ({outcome.During}, {outcome.DuringCategory})", outcome.During == nameof(DeviceKeySigningException) && outcome.DuringCategory == DeviceKeyErrorCategory.Cancelled);
+                because.ItsTrue($"and the blocked call returns when cancelled, not when the store gives up ({outcome.DuringElapsed.TotalMilliseconds:F0} ms)", outcome.DuringElapsed < TimeSpan.FromSeconds(10));
+            })
+            .SoBeHappy()
+            .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void RefuseToBlockAThreadWithASynchronizationContextForAKeyThatPrompts()
+    {
+        When.A<RecordingDeviceKeyStore>("signs with a user-presence key and a no-prompt key, with and without a synchronization context on the thread",
+            () => new RecordingDeviceKeyStore(new InMemoryDeviceKeyStore()),
+            store =>
+            {
+                DeviceKeyInfo created = CreateKey(store, "prompting");
+                DeviceKeyInfo prompting = new DeviceKeyInfo { Id = created.Id, PublicKeySpki = created.PublicKeySpki, Access = DeviceKeyAccess.UserPresence };
+                byte[] data = new byte[] { 9, 9, 9 };
+                SynchronizationContext? original = SynchronizationContext.Current;
+                string promptingOnUi;
+                string quietOnUi;
+                try
+                {
+                    SynchronizationContext.SetSynchronizationContext(new SynchronizationContext());
+                    promptingOnUi = Thrown(() => new DeviceKeySignatureGenerator(store, prompting).SignData(data, HashAlgorithmName.SHA256));
+                    quietOnUi = Thrown(() => new DeviceKeySignatureGenerator(store, created).SignData(data, HashAlgorithmName.SHA256));
+                }
+                finally
+                {
+                    SynchronizationContext.SetSynchronizationContext(original);
+                }
+
+                string promptingOffUi = Thrown(() => new DeviceKeySignatureGenerator(store, prompting).SignData(data, HashAlgorithmName.SHA256));
+                return new ContextOutcome(promptingOnUi, quietOnUi, promptingOffUi);
+            })
+            .TheTest
+            .ShouldPass<ContextOutcome>((because, outcome) =>
+            {
+                because.ItsTrue($"a key that prompts is refused on a thread with a synchronization context ({outcome.PromptingOnUi})", outcome.PromptingOnUi == nameof(InvalidOperationException));
+                because.ItsTrue($"a key that never prompts still signs there ({outcome.QuietOnUi})", outcome.QuietOnUi == "nothing");
+                because.ItsTrue($"and the prompting key signs from a thread without one ({outcome.PromptingOffUi})", outcome.PromptingOffUi == "nothing");
+            })
+            .SoBeHappy()
+            .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void RefuseASignatureFromAKeyReplacedUnderTheSameIdAndKeepItsOwnPublicKey()
+    {
+        When.A<RecordingDeviceKeyStore>("has its key replaced under the same id, and has the caller's public-key array overwritten",
+            () => new RecordingDeviceKeyStore(new InMemoryDeviceKeyStore()),
+            store =>
+            {
+                DeviceKeyInfo original = CreateKey(store, "replaced");
+                DeviceKeySignatureGenerator stale = new DeviceKeySignatureGenerator(store, original);
+                store.DeleteAsync(original.Id).GetAwaiter().GetResult();
+                DeviceKeyInfo replacement = CreateKey(store, "replaced");
+                DeviceKeyErrorCategory? replacedCategory = null;
+                string replaced = Thrown(() => stale.SignData(new byte[] { 1, 2 }, HashAlgorithmName.SHA256), ex => replacedCategory = (ex as DeviceKeySigningException)?.Error.Category);
+
+                byte[] callerArray = (byte[])replacement.PublicKeySpki.Clone();
+                DeviceKeyInfo callerInfo = new DeviceKeyInfo { Id = replacement.Id, PublicKeySpki = callerArray };
+                DeviceKeySignatureGenerator generator = new DeviceKeySignatureGenerator(store, callerInfo);
+                Array.Clear(callerArray);
+                using X509Certificate2 certificate = SelfIssued(generator, "CN=kept");
+                bool keptKey = certificate.PublicKey.ExportSubjectPublicKeyInfo().SequenceEqual(replacement.PublicKeySpki);
+                return new ReplacedOutcome(replaced, replacedCategory, keptKey);
+            })
+            .TheTest
+            .ShouldPass<ReplacedOutcome>((because, outcome) =>
+            {
+                because.ItsTrue($"a signature from the replacement key is refused at issuance ({outcome.Replaced}, {outcome.ReplacedCategory})", outcome.Replaced == nameof(DeviceKeySigningException) && outcome.ReplacedCategory == DeviceKeyErrorCategory.PlatformFailure);
+                because.ItsTrue("the generator keeps the public key it validated, even if the caller's array changes", outcome.KeptKey);
+            })
+            .SoBeHappy()
+            .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void KeepCertificatesAndTaggedPayloadsApart()
+    {
+        When.A<RecordingDeviceKeyStore>("issues a certificate, and is compared with every tag a device key signs or that is reserved",
+            () => new RecordingDeviceKeyStore(new InMemoryDeviceKeyStore()),
+            store =>
+            {
+                using X509Certificate2 certificate = SelfIssued(new DeviceKeySignatureGenerator(store, CreateKey(store, "apart")), "CN=apart");
+                byte firstTbsByte = store.Signed[store.Signed.Count - 1][0];
+                string[] tags = TaggedPayload.Tags.Concat(new[] { TaggedPayload.SealedFrame, TaggedPayload.RequestProof }).ToArray();
+                string[] startingLikeDer = tags.Where(tag => Encoding.UTF8.GetBytes(tag)[0] == 0x30).ToArray();
+                byte firstPayloadByte = TaggedPayload.Build(TaggedPayload.DeviceRenew, "alice", "fingerprint").Value![0];
+                return new ApartOutcome(firstTbsByte, tags.Length, startingLikeDer, firstPayloadByte);
+            })
+            .TheTest
+            .ShouldPass<ApartOutcome>((because, outcome) =>
+            {
+                because.ItsTrue($"what the store signs for a certificate starts with the DER SEQUENCE byte (0x{outcome.FirstTbsByte:x2})", outcome.FirstTbsByte == 0x30);
+                because.ItsTrue($"no tag of the {outcome.TagCount} starts with that byte ({string.Join(", ", outcome.TagsStartingLikeDer)})", outcome.TagsStartingLikeDer.Length == 0);
+                because.ItsTrue($"and a built payload starts with its tag (0x{outcome.FirstPayloadByte:x2})", outcome.FirstPayloadByte == (byte)'B');
             })
             .SoBeHappy()
             .UnlessItFailed();
@@ -218,6 +372,49 @@ public class DeviceKeySignatureGeneratorShould : UnitTestMenuContainer
         return new CertificateParts(tbs, signature);
     }
 
+    // A P-256 public key whose curve is written out as SpecifiedECDomain parameters (RFC 3279) instead of the named-curve OID.
+    private static byte[] ExplicitCurveSpki()
+    {
+        using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        ECParameters parameters = key.ExportExplicitParameters(false);
+        AsnWriter writer = new AsnWriter(AsnEncodingRules.DER);
+        using (writer.PushSequence())
+        {
+            using (writer.PushSequence())
+            {
+                writer.WriteObjectIdentifier("1.2.840.10045.2.1");
+                using (writer.PushSequence())
+                {
+                    writer.WriteInteger(1);
+                    using (writer.PushSequence())
+                    {
+                        writer.WriteObjectIdentifier("1.2.840.10045.1.1");
+                        writer.WriteIntegerUnsigned(parameters.Curve.Prime!);
+                    }
+
+                    using (writer.PushSequence())
+                    {
+                        writer.WriteOctetString(parameters.Curve.A!);
+                        writer.WriteOctetString(parameters.Curve.B!);
+                    }
+
+                    writer.WriteOctetString(Uncompressed(parameters.Curve.G));
+                    writer.WriteIntegerUnsigned(parameters.Curve.Order!);
+                    writer.WriteIntegerUnsigned(parameters.Curve.Cofactor!);
+                }
+            }
+
+            writer.WriteBitString(Uncompressed(parameters.Q));
+        }
+
+        return writer.Encode();
+    }
+
+    private static byte[] Uncompressed(ECPoint point)
+    {
+        return new byte[] { 0x04 }.Concat(point.X!).Concat(point.Y!).ToArray();
+    }
+
     private static string Thrown(Action action, Action<Exception>? inspect = null)
     {
         try
@@ -248,6 +445,9 @@ public class DeviceKeySignatureGeneratorShould : UnitTestMenuContainer
 
         public DeviceKeyInfo? Substitute { get; set; }
 
+        /// <summary>When set, a signature waits until its token is cancelled, as a store showing a prompt would.</summary>
+        public bool HoldSigns { get; set; }
+
         public Task<DeviceKeyCapabilities> GetCapabilitiesAsync(CancellationToken cancellationToken = default)
         {
             return _inner.GetCapabilitiesAsync(cancellationToken);
@@ -266,7 +466,13 @@ public class DeviceKeySignatureGeneratorShould : UnitTestMenuContainer
                 Signed.Add((byte[])data.Clone());
             }
 
-            return _inner.SignAsync(id, data, promptReason, cancellationToken);
+            return HoldSigns ? HeldAsync(cancellationToken) : _inner.SignAsync(id, data, promptReason, cancellationToken);
+        }
+
+        private static async Task<DeviceKeyResult<DeviceKeySignature>> HeldAsync(CancellationToken cancellationToken)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
+            return DeviceKeyResult<DeviceKeySignature>.Failure(DeviceKeyErrorCategory.PlatformFailure, "The held signature was never cancelled.");
         }
 
         public Task<DeviceKeyResult<DeviceKeyInfo>> GetAsync(DeviceKeyId id, CancellationToken cancellationToken = default)
@@ -298,5 +504,15 @@ public class DeviceKeySignatureGeneratorShould : UnitTestMenuContainer
 
     private sealed record ChainOutcome(bool Built, string Status, bool BuiltOnStranger, bool LeafVerifies, bool CarriesSubjectKey);
 
-    private sealed record RefusalOutcome(string Sha384Sign, string Sha384Identifier, string P384Ctor, DeviceKeyErrorCategory? P384Lookup, string RsaCtor, string EmptyCtor, DeviceKeyErrorCategory? Missing, string Deleted, DeviceKeyErrorCategory? DeletedCategory, string Cancelled);
+    private sealed record MalformedOutcome(string TrailingCtor, string ExplicitCtor, string ExplicitMessage, DeviceKeyErrorCategory? ExplicitLookup);
+
+    private sealed record CancelOutcome(string Before, DeviceKeyErrorCategory? BeforeCategory, string During, DeviceKeyErrorCategory? DuringCategory, TimeSpan DuringElapsed);
+
+    private sealed record ContextOutcome(string PromptingOnUi, string QuietOnUi, string PromptingOffUi);
+
+    private sealed record ReplacedOutcome(string Replaced, DeviceKeyErrorCategory? ReplacedCategory, bool KeptKey);
+
+    private sealed record ApartOutcome(byte FirstTbsByte, int TagCount, string[] TagsStartingLikeDer, byte FirstPayloadByte);
+
+    private sealed record RefusalOutcome(string Sha384Sign, string Sha384Identifier, string P384Ctor, DeviceKeyErrorCategory? P384Lookup, string RsaCtor, string EmptyCtor, DeviceKeyErrorCategory? Missing, string Deleted, DeviceKeyErrorCategory? DeletedCategory);
 }

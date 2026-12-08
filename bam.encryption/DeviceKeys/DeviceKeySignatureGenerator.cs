@@ -9,22 +9,32 @@ namespace Bam.Encryption.DeviceKeys;
 /// An <see cref="X509SignatureGenerator"/> that signs through <see cref="IDeviceKeyStore.SignAsync"/>, so
 /// <see cref="CertificateRequest.Create(X500DistinguishedName, X509SignatureGenerator, DateTimeOffset, DateTimeOffset, byte[])"/>
 /// can issue a certificate with a key the code can't read, such as one held in a TPM, Secure Enclave or StrongBox
-/// (bam.encryption#43). The algorithm is the device keys' only one: ECDSA over P-256 with SHA-256, the signature DER
-/// (X9.62), and the <c>ecdsa-with-SHA256</c> algorithm identifier.
+/// (bam.encryption#43). The algorithm is the device keys' only one: ECDSA over the named curve P-256 with SHA-256, the
+/// signature DER (X9.62), and the <c>ecdsa-with-SHA256</c> algorithm identifier.
 /// </summary>
 /// <remarks>
 /// <para>
-/// <see cref="X509SignatureGenerator.SignData"/> is synchronous and <see cref="IDeviceKeyStore.SignAsync"/> is not. The
-/// generator bridges them by running the store's call on the thread pool and blocking on it there
-/// (<c>Task.Run(...).GetAwaiter().GetResult()</c>). The store's continuation then never needs the caller's
-/// synchronization context, so issuing a certificate from a UI thread (MAUI) can't deadlock. The call still blocks the
-/// thread that issues the certificate for as long as the store takes, including any user-presence prompt, so issue
-/// certificates off the UI thread when the key needs one. <see cref="CancellationToken"/> bounds the wait.
+/// <b>Blocking.</b> <see cref="X509SignatureGenerator.SignData"/> is synchronous and <see cref="IDeviceKeyStore.SignAsync"/>
+/// is not, so the generator runs the store's call on the thread pool and blocks the calling thread until it finishes.
+/// The store's own continuations then never need the caller's synchronization context. That does not make a UI thread
+/// safe: a key whose <see cref="DeviceKeyInfo.Access"/> is not <see cref="DeviceKeyAccess.None"/> shows a user-presence
+/// prompt, and on MAUI the prompt needs the very UI thread the call is blocking. So <see cref="SignData"/> refuses, with
+/// <see cref="InvalidOperationException"/>, to sign with such a key on a thread that has a
+/// <see cref="SynchronizationContext"/>; issue those certificates from a background thread (for example inside
+/// <see cref="Task.Run(Action)"/>). A key with no access policy never prompts and may be used from any thread, though the
+/// call still blocks for as long as the store takes.
 /// </para>
 /// <para>
-/// A store refusal (a missing key, a cancelled prompt, a platform failure) surfaces as
-/// <see cref="DeviceKeySigningException"/>, a <see cref="CryptographicException"/> that carries the store's
-/// <see cref="DeviceKeyError"/>, because <see cref="CertificateRequest"/> has no other way to report it.
+/// <b>Failures.</b> Every store failure, cancellation included (whether the token was cancelled before the call or
+/// during it), surfaces as <see cref="DeviceKeySigningException"/>, a <see cref="CryptographicException"/> that carries
+/// the store's <see cref="DeviceKeyError"/>, because <see cref="CertificateRequest"/> has no other way to report it. The
+/// generator also checks each signature against the key's public key before returning it, so a key re-created under the
+/// same id, or a store that broke its contract, fails at issuance and not later when a chain is built.
+/// </para>
+/// <para>
+/// <b>What device keys sign.</b> Device keys sign two kinds of bytes: <see cref="TaggedPayload"/> payloads, which begin
+/// with a <c>BAM-</c> tag, and the DER <c>TBSCertificate</c> this generator is given, whose first byte is always
+/// <c>0x30</c>. Neither can be read as the other; see <see cref="TaggedPayload"/>.
 /// </para>
 /// </remarks>
 public sealed class DeviceKeySignatureGenerator : X509SignatureGenerator
@@ -35,35 +45,41 @@ public sealed class DeviceKeySignatureGenerator : X509SignatureGenerator
     private const string EcPublicKeyOid = "1.2.840.10045.2.1";
 
     private readonly IDeviceKeyStore _store;
-    private readonly DeviceKeyInfo _key;
+    private readonly DeviceKeyId _id;
+    private readonly DeviceKeyAccess _access;
+    private readonly byte[] _spki;
     private readonly string? _promptReason;
     private readonly CancellationToken _cancellationToken;
 
     /// <summary>Creates a generator that signs with the device key <paramref name="key"/> describes.</summary>
     /// <param name="store">The store that holds the key.</param>
-    /// <param name="key">The key, as the store described it; its <see cref="DeviceKeyInfo.PublicKeySpki"/> becomes the generator's public key.</param>
+    /// <param name="key">The key, as the store described it. The generator keeps its own copy of
+    /// <see cref="DeviceKeyInfo.PublicKeySpki"/>, which becomes the generator's public key.</param>
     /// <param name="promptReason">The reason shown if the key needs a user-presence prompt; optional.</param>
     /// <param name="cancellationToken">Bounds every signature the generator asks the store for.</param>
     /// <exception cref="ArgumentNullException"><paramref name="store"/> or <paramref name="key"/> is null.</exception>
-    /// <exception cref="ArgumentException">The key's public key is not a P-256 EC key.</exception>
+    /// <exception cref="ArgumentException">The key's public key is not a P-256 EC key on the named curve.</exception>
     public DeviceKeySignatureGenerator(IDeviceKeyStore store, DeviceKeyInfo key, string? promptReason = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(key);
-        string? problem = SpkiProblem(key.PublicKeySpki);
+        byte[] spki = key.PublicKeySpki is null ? Array.Empty<byte>() : (byte[])key.PublicKeySpki.Clone();
+        string? problem = SpkiProblem(spki);
         if (problem is not null)
         {
             throw new ArgumentException($"Device key '{key.Id.Scope}/{key.Id.Alias}' can't sign certificates: {problem}", nameof(key));
         }
 
         _store = store;
-        _key = key;
+        _id = key.Id;
+        _access = key.Access;
+        _spki = spki;
         _promptReason = promptReason;
         _cancellationToken = cancellationToken;
     }
 
     /// <summary>Gets the device key the generator signs with.</summary>
-    public DeviceKeyId KeyId => _key.Id;
+    public DeviceKeyId KeyId => _id;
 
     /// <summary>
     /// Looks the key up in <paramref name="store"/> and creates a generator for it, so a caller that holds only the
@@ -73,7 +89,8 @@ public sealed class DeviceKeySignatureGenerator : X509SignatureGenerator
     /// <param name="id">The key's id.</param>
     /// <param name="promptReason">The reason shown if the key needs a user-presence prompt; optional.</param>
     /// <param name="cancellationToken">Bounds the lookup and every later signature.</param>
-    /// <returns>The generator, or the store's failure; a key that isn't P-256 is <see cref="DeviceKeyErrorCategory.InvalidRequest"/>.</returns>
+    /// <returns>The generator, or the store's failure; a key that isn't P-256 on the named curve is
+    /// <see cref="DeviceKeyErrorCategory.InvalidRequest"/>.</returns>
     public static async Task<DeviceKeyResult<DeviceKeySignatureGenerator>> ForKeyAsync(IDeviceKeyStore store, DeviceKeyId id, string? promptReason = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(store);
@@ -116,30 +133,71 @@ public sealed class DeviceKeySignatureGenerator : X509SignatureGenerator
     /// </summary>
     /// <param name="data">The bytes to sign.</param>
     /// <param name="hashAlgorithm">Must be <see cref="HashAlgorithmName.SHA256"/>.</param>
-    /// <returns>The DER ECDSA signature.</returns>
+    /// <returns>The DER ECDSA signature, checked against the key's public key.</returns>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="hashAlgorithm"/> is not SHA-256.</exception>
-    /// <exception cref="DeviceKeySigningException">The store refused to sign.</exception>
-    /// <exception cref="OperationCanceledException">The generator's cancellation token was cancelled.</exception>
+    /// <exception cref="InvalidOperationException">The key needs a user-presence prompt and the calling thread has a
+    /// <see cref="SynchronizationContext"/>, so blocking it could deadlock the prompt.</exception>
+    /// <exception cref="DeviceKeySigningException">The store refused or failed to sign, the signature was cancelled
+    /// (<see cref="DeviceKeyErrorCategory.Cancelled"/>), or the signature doesn't verify against the key.</exception>
     public override byte[] SignData(byte[] data, HashAlgorithmName hashAlgorithm)
     {
         ArgumentNullException.ThrowIfNull(data);
         RequireSha256(hashAlgorithm);
+        if (_access != DeviceKeyAccess.None && SynchronizationContext.Current is not null)
+        {
+            throw new InvalidOperationException($"Device key '{_id.Scope}/{_id.Alias}' needs a user-presence prompt ({_access}), and signing blocks this thread, which has a synchronization context (a UI thread?). Issue the certificate from a background thread.");
+        }
+
         CancellationToken token = _cancellationToken;
-        DeviceKeyResult<DeviceKeySignature> signed = Task.Run(() => _store.SignAsync(_key.Id, data, _promptReason, token), token).GetAwaiter().GetResult();
+        DeviceKeyResult<DeviceKeySignature> signed;
+        try
+        {
+            signed = Task.Run(() => _store.SignAsync(_id, data, _promptReason, token)).GetAwaiter().GetResult();
+        }
+        catch (OperationCanceledException)
+        {
+            throw new DeviceKeySigningException(_id, new DeviceKeyError(DeviceKeyErrorCategory.Cancelled, "The signature was cancelled."));
+        }
+
         if (!signed.Succeeded || signed.Value is null)
         {
             DeviceKeyError error = signed.Error ?? new DeviceKeyError(DeviceKeyErrorCategory.PlatformFailure, "The store returned no signature.");
-            throw new DeviceKeySigningException(_key.Id, error);
+            throw new DeviceKeySigningException(_id, error);
         }
 
-        return signed.Value.Der;
+        byte[] der = signed.Value.Der;
+        if (!Verifies(data, der))
+        {
+            throw new DeviceKeySigningException(_id, new DeviceKeyError(DeviceKeyErrorCategory.PlatformFailure, "The store's signature doesn't verify against the key's public key; the key may have been replaced under the same id."));
+        }
+
+        return der;
     }
 
-    /// <summary>Builds the public key from the store's SubjectPublicKeyInfo.</summary>
+    /// <summary>Builds the public key from the SubjectPublicKeyInfo the generator copied when it was created.</summary>
     /// <returns>The public key.</returns>
     protected override X509PublicKey BuildPublicKey()
     {
-        return X509PublicKey.CreateFromSubjectPublicKeyInfo(_key.PublicKeySpki, out _);
+        return X509PublicKey.CreateFromSubjectPublicKeyInfo(_spki, out _);
+    }
+
+    private bool Verifies(byte[] data, byte[]? der)
+    {
+        if (der is null || der.Length == 0)
+        {
+            return false;
+        }
+
+        try
+        {
+            using ECDsa publicKey = ECDsa.Create();
+            publicKey.ImportSubjectPublicKeyInfo(_spki, out _);
+            return publicKey.VerifyData(data, der, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence);
+        }
+        catch (CryptographicException)
+        {
+            return false;
+        }
     }
 
     private static void RequireSha256(HashAlgorithmName hashAlgorithm)
@@ -150,6 +208,8 @@ public sealed class DeviceKeySignatureGenerator : X509SignatureGenerator
         }
     }
 
+    // Reads the curve from the SubjectPublicKeyInfo itself rather than from a platform key's exported parameters, which
+    // can carry no OID for an explicitly-parameterised curve and differ between platforms.
     private static string? SpkiProblem(byte[]? spki)
     {
         if (spki is null || spki.Length == 0)
@@ -159,25 +219,38 @@ public sealed class DeviceKeySignatureGenerator : X509SignatureGenerator
 
         try
         {
-            X509PublicKey publicKey = X509PublicKey.CreateFromSubjectPublicKeyInfo(spki, out int read);
-            if (read != spki.Length)
+            AsnReader outer = new AsnReader(spki, AsnEncodingRules.DER);
+            AsnReader info = outer.ReadSequence();
+            if (outer.HasData)
             {
                 return "its public key has trailing bytes.";
             }
 
-            if (publicKey.Oid.Value != EcPublicKeyOid)
+            AsnReader algorithm = info.ReadSequence();
+            string algorithmOid = algorithm.ReadObjectIdentifier();
+            if (algorithmOid != EcPublicKeyOid)
             {
-                return $"its public key is not an EC key ({publicKey.Oid.Value}).";
+                return $"its public key is not an EC key ({algorithmOid}).";
             }
 
-            using ECDsa? ecdsa = publicKey.GetECDsaPublicKey();
-            ECParameters parameters = ecdsa!.ExportParameters(false);
-            if (parameters.Curve.Oid.Value != DeviceKeyAlgorithm.CurveOid)
+            if (!algorithm.HasData || algorithm.PeekTag() != Asn1Tag.ObjectIdentifier)
             {
-                return $"its curve is not {DeviceKeyAlgorithm.Curve} ({parameters.Curve.Oid.Value ?? parameters.Curve.Oid.FriendlyName}).";
+                return $"its curve is given as explicit parameters, not the named curve {DeviceKeyAlgorithm.Curve}.";
             }
 
+            string curveOid = algorithm.ReadObjectIdentifier();
+            if (curveOid != DeviceKeyAlgorithm.CurveOid)
+            {
+                return $"its curve is not {DeviceKeyAlgorithm.Curve} ({curveOid}).";
+            }
+
+            using ECDsa ecdsa = ECDsa.Create();
+            ecdsa.ImportSubjectPublicKeyInfo(spki, out _);
             return null;
+        }
+        catch (AsnContentException ex)
+        {
+            return $"its public key can't be read ({ex.Message}).";
         }
         catch (CryptographicException ex)
         {
@@ -187,8 +260,8 @@ public sealed class DeviceKeySignatureGenerator : X509SignatureGenerator
 }
 
 /// <summary>
-/// Thrown by <see cref="DeviceKeySignatureGenerator.SignData"/> when the device-key store refuses to sign, carrying the
-/// store's <see cref="DeviceKeyError"/> so a caller can tell a cancelled prompt from a missing key.
+/// Thrown by <see cref="DeviceKeySignatureGenerator.SignData"/> when the device-key store refuses or fails to sign,
+/// carrying the store's <see cref="DeviceKeyError"/> so a caller can tell a cancelled prompt from a missing key.
 /// </summary>
 public sealed class DeviceKeySigningException : CryptographicException
 {
