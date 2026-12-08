@@ -193,7 +193,8 @@ public class DeviceKeyStoreShould : UnitTestMenuContainer
                     TaggedPayload.Build(TaggedPayload.Profile, account, "www.whoiam.is\u0000", "3").Error?.Category,
                     TaggedPayload.Tags.Contains(TaggedPayload.AccountKey) && TaggedPayload.Tags.Contains(TaggedPayload.Profile),
                     TaggedPayload.Tags.Distinct(StringComparer.Ordinal).Count() == TaggedPayload.Tags.Count
-                        && !TaggedPayload.Tags.Contains(TaggedPayload.RequestProof) && !TaggedPayload.Tags.Contains(TaggedPayload.SealedFrame));
+                        && !TaggedPayload.Tags.Contains(TaggedPayload.RequestProof) && !TaggedPayload.Tags.Contains(TaggedPayload.SealedFrame)
+                        && !TaggedPayload.Tags.Contains(TaggedPayload.Content) && TaggedPayload.Build(TaggedPayload.Content, "account:" + account).Error?.Category == DeviceKeyErrorCategory.InvalidRequest);
             })
         .TheTest
         .ShouldPass<AccountPayloadOutcome>((because, _, outcome) =>
@@ -203,7 +204,7 @@ public class DeviceKeyStoreShould : UnitTestMenuContainer
             because.ItsTrue("a newline smuggled into an account key field is refused", outcome.EntryNewLine == DeviceKeyErrorCategory.InvalidRequest);
             because.ItsTrue("a control character in a profile field is refused", outcome.ProfileControl == DeviceKeyErrorCategory.InvalidRequest);
             because.ItsTrue("both tags are accepted", outcome.BothListed);
-            because.ItsTrue("the tags are distinct, and the unsigned labels stay out of the list", outcome.TagsDistinct);
+            because.ItsTrue("the tags are distinct, and the labels device keys never sign (sealed frame, request proof, content) stay out of the list and cannot be built", outcome.TagsDistinct);
         })
         .SoBeHappy()
         .UnlessItFailed();

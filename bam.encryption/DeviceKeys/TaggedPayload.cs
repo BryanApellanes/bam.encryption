@@ -55,6 +55,11 @@ public static class TaggedPayload
     /// it. Device keys build it through bam.protocol, not here.</summary>
     public const string RequestProof = "BAM-REQUEST-PROOF-1";
 
+    /// <summary>A content signature's payload (bam.protocol#122, <c>spec/content-signature.md</c>): account id, media
+    /// type, length, SHA-256 and signing time. Listed so no device tag collides with it. A short-lived process key signs
+    /// it, never a device key, and bam.protocol builds it, so <see cref="Build"/> refuses it.</summary>
+    public const string Content = "BAM-CONTENT-1";
+
     private static readonly IReadOnlyList<string> SignedTags = Array.AsReadOnly(new[] { DeviceKey, DevicePair, DeviceRenew, SessionTranscript, AccountKey, Profile });
 
     /// <summary>
