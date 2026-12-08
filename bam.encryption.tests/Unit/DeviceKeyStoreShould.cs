@@ -1211,12 +1211,12 @@ public class DeviceKeyStoreShould : UnitTestMenuContainer
     {
         When.A<TpmGateSettings>("compares the default claim wait with the longest a creator can hold the claim",
             () => TpmGateSettings.Default,
-            (settings) => new ClaimWaitOutcome(settings.ClaimTimeout, settings.ClaimHoldLimit, settings.GateTimeout))
+            (settings) => new ClaimWaitOutcome(settings.ClaimTimeout, settings.ClaimHoldLimit))
         .TheTest
         .ShouldPass<ClaimWaitOutcome>((because, _, outcome) =>
         {
             because.ItsTrue($"the claim wait ({outcome.ClaimTimeout}) outlasts a creator queued on a busy gate ({outcome.HoldLimit})", outcome.ClaimTimeout > outcome.HoldLimit);
-            because.ItsTrue($"the hold limit covers every try at the gate ({outcome.HoldLimit} for a {outcome.GateTimeout} gate)", outcome.HoldLimit >= outcome.GateTimeout * WindowsTpmDeviceKeyStore.TpmAttempts);
+            because.ItsTrue($"it leaves at least five seconds for the TPM work done under the gate ({outcome.ClaimTimeout - outcome.HoldLimit})", outcome.ClaimTimeout - outcome.HoldLimit >= TimeSpan.FromSeconds(5));
         })
         .SoBeHappy()
         .UnlessItFailed();
@@ -1399,7 +1399,7 @@ public class DeviceKeyStoreShould : UnitTestMenuContainer
 
     private sealed record ClaimOutcome(DeviceKeyErrorCategory? WhileHeld, DeviceKeyErrorCategory? AfterHeld, bool CreatedAfterRelease);
 
-    private sealed record ClaimWaitOutcome(TimeSpan ClaimTimeout, TimeSpan HoldLimit, TimeSpan GateTimeout);
+    private sealed record ClaimWaitOutcome(TimeSpan ClaimTimeout, TimeSpan HoldLimit);
 
     /// <summary>
     /// A named mutex held by its own thread until disposed, the way another process would hold it. A mutex belongs

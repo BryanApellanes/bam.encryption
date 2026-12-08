@@ -54,7 +54,7 @@ public sealed class WindowsTpmDeviceKeyStore : IDeviceKeyStore
 
     private static readonly TimeSpan ProbeDelay = TimeSpan.FromMilliseconds(200);
 
-    /// <summary>The pause between those tries.</summary>
+    /// <summary>The pause between TPM tries (see <see cref="TpmAttempts"/>).</summary>
     internal static readonly TimeSpan RetryDelay = TimeSpan.FromMilliseconds(100);
 
     private static volatile bool _providerWorked;
@@ -712,7 +712,7 @@ internal sealed record TpmGateSettings(string GateName, TimeSpan GateTimeout, Ti
     private static readonly TimeSpan DefaultGateTimeout = TimeSpan.FromSeconds(10);
 
     /// <summary>The settings every real store uses. The claim wait is the hold limit plus five seconds for the
-    /// key's own creation.</summary>
+    /// TPM work done under the gate, across every try.</summary>
     public static TpmGateSettings Default { get; } = new TpmGateSettings(@"Local\bam.devicekey.tpm-gate", DefaultGateTimeout, HoldLimitFor(DefaultGateTimeout) + TimeSpan.FromSeconds(5), true);
 
     /// <summary>
