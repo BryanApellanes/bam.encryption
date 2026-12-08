@@ -55,17 +55,34 @@ public static class TaggedPayload
     /// it. Device keys build it through bam.protocol, not here.</summary>
     public const string RequestProof = "BAM-REQUEST-PROOF-1";
 
+    /// <summary>Version 2 of the per-request proof (bam.protocol#112), which adds the audience. Listed for the same reason
+    /// as <see cref="RequestProof"/>; bam.protocol builds it.</summary>
+    public const string RequestProof2 = "BAM-REQUEST-PROOF-2";
+
     /// <summary>A content signature's payload (bam.protocol#122, <c>spec/content-signature.md</c>): account id, media
     /// type, length, SHA-256 and signing time. Listed so no device tag collides with it. A short-lived process key signs
     /// it, never a device key, and bam.protocol builds it, so <see cref="Build"/> refuses it.</summary>
     public const string Content = "BAM-CONTENT-1";
 
+    /// <summary>A domain's receipt for content it received (bam.protocol#103, threeheadz-tracker#45). Listed so no device
+    /// tag collides with it. A domain's own key signs it, never a device key, so <see cref="Build"/> refuses it.</summary>
+    public const string Receipt = "BAM-RECEIPT-1";
+
     private static readonly IReadOnlyList<string> SignedTags = Array.AsReadOnly(new[] { DeviceKey, DevicePair, DeviceRenew, SessionTranscript, AccountKey, Profile });
+
+    private static readonly IReadOnlyList<string> Reserved = Array.AsReadOnly(new[] { SealedFrame, RequestProof, RequestProof2, Content, Receipt });
 
     /// <summary>
     /// The tags <see cref="Build"/> accepts.
     /// </summary>
     public static IReadOnlyList<string> Tags => SignedTags;
+
+    /// <summary>
+    /// The tags other code builds and signs, never <see cref="Build"/>: listed here so every <c>BAM-</c> tag lives in one
+    /// place and none collides with another or with DER. <see cref="Build"/> refuses each one. Some are signed by keys
+    /// other than device keys, and some (the request proofs) by device keys through bam.protocol.
+    /// </summary>
+    public static IReadOnlyList<string> ReservedTags => Reserved;
 
     /// <summary>
     /// Builds a payload.

@@ -286,7 +286,7 @@ public class DeviceKeySignatureGeneratorShould : UnitTestMenuContainer
             {
                 using X509Certificate2 certificate = SelfIssued(new DeviceKeySignatureGenerator(store, CreateKey(store, "apart")), "CN=apart");
                 byte firstTbsByte = store.Signed[store.Signed.Count - 1][0];
-                string[] tags = TaggedPayload.Tags.Concat(new[] { TaggedPayload.SealedFrame, TaggedPayload.RequestProof, TaggedPayload.Content }).ToArray();
+                string[] tags = TaggedPayload.Tags.Concat(TaggedPayload.ReservedTags).ToArray();
                 string[] startingLikeDer = tags.Where(tag => Encoding.UTF8.GetBytes(tag)[0] == 0x30 || !tag.StartsWith("BAM-", StringComparison.Ordinal)).ToArray();
                 byte firstPayloadByte = TaggedPayload.Build(TaggedPayload.DeviceRenew, "alice", "fingerprint").Value![0];
                 return new ApartOutcome(firstTbsByte, tags.Length, startingLikeDer, firstPayloadByte);
