@@ -21,24 +21,20 @@ public class EcdhSharedSecretLengthShould : UnitTestMenuContainer
     public void KeepALeadingZeroByteOfTheSharedSecret()
     {
         When.A<EccPublicPrivateKeyPair>("agrees a secret whose first byte is zero, found among deterministic key pairs",
-            () => new EccPublicPrivateKeyPair(),
-            (_) =>
+            () => new EccPublicPrivateKeyPair(Bob.ToPem(Encoding.UTF8)),
+            (bobPair) =>
             {
-                X9ECParameters curve = ECNamedCurveTable.GetByName("prime256v1");
-                ECDomainParameters domain = new ECDomainParameters(curve.Curve, curve.G, curve.N, curve.H, curve.GetSeed());
-                AsymmetricCipherKeyPair bob = PairFor(BigInteger.ValueOf(7919), domain);
                 for (int index = 1; index <= SearchLimit; index++)
                 {
-                    AsymmetricCipherKeyPair alice = PairFor(BigInteger.ValueOf(104729L + index), domain);
+                    AsymmetricCipherKeyPair alice = PairFor(BigInteger.ValueOf(104729L + index));
                     ECDHBasicAgreement raw = new ECDHBasicAgreement();
                     raw.Init(alice.Private);
-                    if (raw.CalculateAgreement(bob.Public).BitLength > 248)
+                    if (raw.CalculateAgreement(Bob.Public).BitLength > 248)
                     {
                         continue;
                     }
 
-                    EccPublicPrivateKeyPair alicePair = new EccPublicPrivateKeyPair(alice.ToPem(Encoding.UTF8));
-                    EccPublicPrivateKeyPair bobPair = new EccPublicPrivateKeyPair(bob.ToPem(Encoding.UTF8));
+                    using EccPublicPrivateKeyPair alicePair = new EccPublicPrivateKeyPair(alice.ToPem(Encoding.UTF8));
                     byte[] aliceSecret = alicePair.GetSharedSecret(bobPair.PublicKeyPem);
                     byte[] bobSecret = bobPair.GetSharedSecret(alicePair.PublicKeyPem);
                     AesKey aliceKey = alicePair.GetSharedAesKey(bobPair.PublicKeyPem);
@@ -63,8 +59,16 @@ public class EcdhSharedSecretLengthShould : UnitTestMenuContainer
         .UnlessItFailed();
     }
 
-    private static AsymmetricCipherKeyPair PairFor(BigInteger scalar, ECDomainParameters domain)
+    private static readonly ECDomainParameters Domain = DomainFor(ECNamedCurveTable.GetByName("prime256v1"));
+
+    /// <summary>The fixed peer every candidate agrees with; its scalar is arbitrary but deterministic.</summary>
+    private static readonly AsymmetricCipherKeyPair Bob = PairFor(BigInteger.ValueOf(7919));
+
+    private static ECDomainParameters DomainFor(X9ECParameters curve) => new ECDomainParameters(curve.Curve, curve.G, curve.N, curve.H, curve.GetSeed());
+
+    private static AsymmetricCipherKeyPair PairFor(BigInteger scalar)
     {
+        ECDomainParameters domain = Domain;
         ECPrivateKeyParameters privateKey = new ECPrivateKeyParameters(scalar, domain);
         ECPublicKeyParameters publicKey = new ECPublicKeyParameters(domain.G.Multiply(scalar).Normalize(), domain);
         return new AsymmetricCipherKeyPair(publicKey, privateKey);
