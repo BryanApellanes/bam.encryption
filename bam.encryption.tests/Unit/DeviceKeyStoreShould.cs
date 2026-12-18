@@ -177,6 +177,35 @@ public class DeviceKeyStoreShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void ReserveTheAipPayloadTags()
+    {
+        When.A<string>("lists the three AIP tags as reserved and refuses to build them (bam.encryption#64)",
+            "aip",
+            (_) =>
+            {
+                string[] aip = { TaggedPayload.AipPackage, TaggedPayload.AipRevision, TaggedPayload.AipSuccession };
+                string[] all = TaggedPayload.Tags.Concat(TaggedPayload.ReservedTags).ToArray();
+                return new AipTagsOutcome(
+                    aip,
+                    aip.All(tag => TaggedPayload.ReservedTags.Contains(tag, StringComparer.Ordinal)),
+                    aip.Any(tag => TaggedPayload.Tags.Contains(tag, StringComparer.Ordinal)),
+                    aip.Select(tag => TaggedPayload.Build(tag, "field").Error?.Category).ToArray(),
+                    all.Distinct(StringComparer.Ordinal).Count() == all.Length);
+            })
+        .TheTest
+        .ShouldPass<AipTagsOutcome>((because, _, outcome) =>
+        {
+            because.ItsTrue("the tags are BAM-AIP-PACKAGE-1, BAM-AIP-REVISION-1 and BAM-AIP-SUCCESSION-1", outcome.Tags.SequenceEqual(new[] { "BAM-AIP-PACKAGE-1", "BAM-AIP-REVISION-1", "BAM-AIP-SUCCESSION-1" }));
+            because.ItsTrue("each is listed in ReservedTags", outcome.AllReserved);
+            because.ItsTrue("none is a tag Build accepts", !outcome.AnyBuildable);
+            because.ItsTrue("Build refuses each as an invalid request", outcome.BuildErrors.Length == 3 && outcome.BuildErrors.All(category => category == DeviceKeyErrorCategory.InvalidRequest));
+            because.ItsTrue("no tag, signed or reserved, is listed twice", outcome.AllDistinct);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void BuildAccountKeyAndProfilePayloadsUnderTheSameRules()
     {
         When.A<string>("builds an account key entry and a profile payload, and bad ones of each",
@@ -1379,6 +1408,8 @@ public class DeviceKeyStoreShould : UnitTestMenuContainer
     private sealed record RefusalOutcome(DeviceKeyErrorCategory? P384, DeviceKeyErrorCategory? Rsa, DeviceKeyErrorCategory? Garbage, DeviceKeyErrorCategory? Empty);
 
     private sealed record CategoryOutcome(DeviceKeyErrorCategory? Biometry, DeviceKeyErrorCategory? DefaultMinimum, DeviceKeyErrorCategory? StrongBox, DeviceKeyErrorCategory? Duplicate, DeviceKeyErrorCategory? BadScope, DeviceKeyErrorCategory? EmptyData, DeviceKeyErrorCategory? Cancel, bool FirstDelete, bool SecondDeleteIdempotent, DeviceKeyErrorCategory? AfterDelete);
+
+    private sealed record AipTagsOutcome(string[] Tags, bool AllReserved, bool AnyBuildable, DeviceKeyErrorCategory?[] BuildErrors, bool AllDistinct);
 
     private sealed record AccountPayloadOutcome(string Entry, string Profile, DeviceKeyErrorCategory? EntryNewLine, DeviceKeyErrorCategory? ProfileControl, bool BothListed, bool TagsDistinct);
 
