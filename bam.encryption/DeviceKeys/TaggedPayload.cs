@@ -68,9 +68,24 @@ public static class TaggedPayload
     /// tag collides with it. A domain's own key signs it, never a device key, so <see cref="Build"/> refuses it.</summary>
     public const string Receipt = "BAM-RECEIPT-1";
 
+    /// <summary>An AIP package's signature payload (threeheadz-tracker#60): the <c>.aip</c> file that carries a portable AI
+    /// identity, its revisions and its memory. The identity's actor key signs it, and that key also signs tokens and request proofs, so the package gets its own
+    /// tag. The package library builds it, so <see cref="Build"/> refuses it (bam.encryption#64).</summary>
+    public const string AipPackage = "BAM-AIP-PACKAGE-1";
+
+    /// <summary>An AIP identity revision (threeheadz-tracker#60): one link in an identity's signed revision chain, naming
+    /// its parent, a reason and its evidence. Listed for the same reason as <see cref="AipPackage"/>; the package library
+    /// builds it.</summary>
+    public const string AipRevision = "BAM-AIP-REVISION-1";
+
+    /// <summary>An AIP succession record (threeheadz-tracker#60): the old actor key's signature naming the new key set an
+    /// identity continues under when it migrates to another host. Listed for the same reason as <see cref="AipPackage"/>;
+    /// the package library builds it.</summary>
+    public const string AipSuccession = "BAM-AIP-SUCCESSION-1";
+
     private static readonly IReadOnlyList<string> SignedTags = Array.AsReadOnly(new[] { DeviceKey, DevicePair, DeviceRenew, SessionTranscript, AccountKey, Profile });
 
-    private static readonly IReadOnlyList<string> Reserved = Array.AsReadOnly(new[] { SealedFrame, RequestProof, RequestProof2, Content, Receipt });
+    private static readonly IReadOnlyList<string> Reserved = Array.AsReadOnly(new[] { SealedFrame, RequestProof, RequestProof2, Content, Receipt, AipPackage, AipRevision, AipSuccession });
 
     /// <summary>
     /// The tags <see cref="Build"/> accepts.
