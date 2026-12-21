@@ -25,6 +25,9 @@ public static class CanonicalSpki
     /// </summary>
     public const int MaximumLength = 512;
 
+    /// <summary>The length of an X9.63 uncompressed P-256 point: <c>04</c>, then 32 bytes each of X and Y.</summary>
+    public const int UncompressedPointLength = 65;
+
     private static readonly DerObjectIdentifier P256Oid = new DerObjectIdentifier(DeviceKeyAlgorithm.CurveOid);
 
     internal static readonly X9ECParameters P256 = ECNamedCurveTable.GetByOid(P256Oid);
@@ -70,6 +73,39 @@ public static class CanonicalSpki
     }
 
     /// <summary>
+    /// Returns the canonical SPKI of a P-256 public key given as a raw X9.63 uncompressed point (<c>04 || X || Y</c>,
+    /// 65 bytes), the form Apple's <c>SecKeyCopyExternalRepresentation</c> returns.  A store holding such a point uses
+    /// this, never its own SPKI wrapper, so its key gets the same fingerprint as every other store's
+    /// (bam.encryption#75).
+    /// </summary>
+    /// <param name="point">The uncompressed point.</param>
+    /// <returns>The canonical DER, or <see cref="DeviceKeyErrorCategory.InvalidRequest"/> when the bytes are not a
+    /// 65-byte uncompressed point on P-256 (a compressed point is refused too: it is not what the platform returns).</returns>
+    public static DeviceKeyResult<byte[]> FromUncompressedPoint(byte[] point)
+    {
+        if (point == null || point.Length != UncompressedPointLength || point[0] != 0x04)
+        {
+            return DeviceKeyResult<byte[]>.Failure(DeviceKeyErrorCategory.InvalidRequest, $"An uncompressed P-256 point is {UncompressedPointLength} bytes starting 0x04.");
+        }
+        Org.BouncyCastle.Math.EC.ECPoint decoded;
+        try
+        {
+            decoded = P256.Curve.DecodePoint(point);
+        }
+        catch (Exception)
+        {
+            // DecodePoint refuses coordinates off the curve; like Canonicalize, any parse failure is a refusal.
+            return DeviceKeyResult<byte[]>.Failure(DeviceKeyErrorCategory.InvalidRequest, "The bytes are not a point on P-256.");
+        }
+        if (decoded.IsInfinity || !decoded.IsValid())
+        {
+            return DeviceKeyResult<byte[]>.Failure(DeviceKeyErrorCategory.InvalidRequest, "The bytes are not a point on P-256.");
+        }
+        ECPublicKeyParameters named = new ECPublicKeyParameters("EC", decoded.Normalize(), P256Oid);
+        return DeviceKeyResult<byte[]>.Success(SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(named).GetDerEncoded());
+    }
+
+    /// <summary>
     /// Returns the fingerprint of a public key: SHA-256 of its canonical DER, as 64 lowercase hex characters.
     /// </summary>
     /// <param name="spki">The public key as DER SubjectPublicKeyInfo, in any encoding.</param>
@@ -98,10 +134,12 @@ public static class CanonicalSpki
     /// <param name="createdUtc">When the key was created.</param>
     /// <param name="protection">What protects the private key.</param>
     /// <param name="access">The key's access policy.</param>
+    /// <param name="attestation">The platform's attestation of the key, if the store has one; carried through as the
+    /// store gives it (bam.encryption#75).  Like protection, it is the store's claim: checking it is the verifier's job.</param>
     /// <returns>The description.</returns>
     /// <exception cref="ArgumentException">The public key is not a valid P-256 key, which means the store itself
     /// produced a wrong key.</exception>
-    public static DeviceKeyInfo Describe(DeviceKeyId id, byte[] spki, DateTimeOffset createdUtc, DeviceKeyProtection protection, DeviceKeyAccess access)
+    public static DeviceKeyInfo Describe(DeviceKeyId id, byte[] spki, DateTimeOffset createdUtc, DeviceKeyProtection protection, DeviceKeyAccess access, DeviceKeyAttestation? attestation = null)
     {
         DeviceKeyResult<byte[]> canonical = Canonicalize(spki);
         if (!canonical.Succeeded || canonical.Value == null)
@@ -116,6 +154,7 @@ public static class CanonicalSpki
             CreatedUtc = new DateTimeOffset(createdUtc.UtcDateTime.Ticks - (createdUtc.UtcDateTime.Ticks % TimeSpan.TicksPerSecond), TimeSpan.Zero),
             Protection = protection,
             Access = access,
+            Attestation = attestation,
         };
     }
 
