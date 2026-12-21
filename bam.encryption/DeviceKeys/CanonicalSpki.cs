@@ -89,7 +89,9 @@ public static class CanonicalSpki
     /// and outside it (bam.maui's native stores), builds its <see cref="DeviceKeyInfo"/> with this, so every store
     /// reports the same <see cref="DeviceKeyInfo.PublicKeySpki"/> and <see cref="DeviceKeyInfo.Fingerprint"/> for the
     /// same key; never compute them another way. <see cref="DeviceKeyInfo.CreatedUtc"/> is converted to UTC and
-    /// truncated to the whole second, so a store's record round-trips exactly.
+    /// truncated to the whole second, so a store's record round-trips exactly.  Only the key material is
+    /// derived here: <paramref name="protection"/>, <paramref name="access"/> and <paramref name="createdUtc"/> are
+    /// the store's own claims, and nothing here verifies them.
     /// </summary>
     /// <param name="id">The key's id.</param>
     /// <param name="spki">The public key, in any DER encoding.</param>
