@@ -85,9 +85,13 @@ public static class CanonicalSpki
     }
 
     /// <summary>
-    /// Builds the public description of a key from its public half, canonicalising it. Stores use this so every
-    /// store reports the same <see cref="DeviceKeyInfo.PublicKeySpki"/> and <see cref="DeviceKeyInfo.Fingerprint"/>
-    /// for the same key.
+    /// Builds the public description of a key from its public half, canonicalising it. Every store, in this assembly
+    /// and outside it (bam.maui's native stores), builds its <see cref="DeviceKeyInfo"/> with this, so every store
+    /// reports the same <see cref="DeviceKeyInfo.PublicKeySpki"/> and <see cref="DeviceKeyInfo.Fingerprint"/> for the
+    /// same key; never compute them another way. <see cref="DeviceKeyInfo.CreatedUtc"/> is converted to UTC and
+    /// truncated to the whole second, so a store's record round-trips exactly.  Only the key material is
+    /// derived here: <paramref name="protection"/>, <paramref name="access"/> and <paramref name="createdUtc"/> are
+    /// the store's own claims, and nothing here verifies them.
     /// </summary>
     /// <param name="id">The key's id.</param>
     /// <param name="spki">The public key, in any DER encoding.</param>
@@ -97,7 +101,7 @@ public static class CanonicalSpki
     /// <returns>The description.</returns>
     /// <exception cref="ArgumentException">The public key is not a valid P-256 key, which means the store itself
     /// produced a wrong key.</exception>
-    internal static DeviceKeyInfo Describe(DeviceKeyId id, byte[] spki, DateTimeOffset createdUtc, DeviceKeyProtection protection, DeviceKeyAccess access)
+    public static DeviceKeyInfo Describe(DeviceKeyId id, byte[] spki, DateTimeOffset createdUtc, DeviceKeyProtection protection, DeviceKeyAccess access)
     {
         DeviceKeyResult<byte[]> canonical = Canonicalize(spki);
         if (!canonical.Succeeded || canonical.Value == null)
