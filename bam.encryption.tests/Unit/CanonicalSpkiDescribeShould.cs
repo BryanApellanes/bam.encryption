@@ -94,6 +94,69 @@ public class CanonicalSpkiDescribeShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void CarryAStoresAttestationThrough()
+    {
+        When.A<string>("describes one key with an android-key attestation and once without",
+            Scope,
+            (scope) =>
+            {
+                using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+                byte[] spki = key.ExportSubjectPublicKeyInfo();
+                DeviceKeyAttestation attestation = new DeviceKeyAttestation { Format = DeviceKeyAttestation.AndroidKey, Certificates = new List<byte[]> { new byte[] { 0x30, 0x01 }, new byte[] { 0x30, 0x02 } } };
+                DeviceKeyId id = new DeviceKeyId(scope, "pixel");
+                return new AttestationOutcome(attestation,
+                    CanonicalSpki.Describe(id, spki, DateTimeOffset.UtcNow, DeviceKeyProtection.Hardware, DeviceKeyAccess.None, attestation),
+                    CanonicalSpki.Describe(id, spki, DateTimeOffset.UtcNow, DeviceKeyProtection.Hardware, DeviceKeyAccess.None));
+            })
+        .TheTest
+        .ShouldPass<AttestationOutcome>((because, _, outcome) =>
+        {
+            because.ItsTrue("the given attestation is carried as given", ReferenceEquals(outcome.With.Attestation, outcome.Given)
+                && outcome.With.Attestation!.Format == DeviceKeyAttestation.AndroidKey && outcome.With.Attestation.Certificates.Count == 2);
+            because.ItsTrue("without one, the description has none", outcome.Without.Attestation is null);
+            because.ItsTrue("and the key material is the same either way", outcome.With.Fingerprint == outcome.Without.Fingerprint);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void WrapARawPointAsDotNetDoes()
+    {
+        When.A<string>("wraps a key's raw uncompressed point, and tries a compressed point, a short one, an off-curve one and a mislabelled one",
+            Scope,
+            (scope) =>
+            {
+                using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+                ECParameters parameters = key.ExportParameters(false);
+                byte[] raw = new byte[] { 0x04 }.Concat(parameters.Q.X!).Concat(parameters.Q.Y!).ToArray();
+                byte[] offCurve = (byte[])raw.Clone();
+                offCurve[64] ^= 0x01;
+                byte[] compressed = new byte[] { (byte)(0x02 + (parameters.Q.Y![31] & 1)) }.Concat(parameters.Q.X!).ToArray();
+                byte[] mislabelled = (byte[])raw.Clone();
+                mislabelled[0] = 0x06;
+                DeviceKeyResult<byte[]> wrapped = CanonicalSpki.FromUncompressedPoint(raw);
+                return new RawPointOutcome(key.ExportSubjectPublicKeyInfo(), wrapped.Value,
+                    wrapped.Value == null ? null : CanonicalSpki.Describe(new DeviceKeyId(scope, "iphone"), wrapped.Value, DateTimeOffset.UtcNow, DeviceKeyProtection.Hardware, DeviceKeyAccess.None).Fingerprint,
+                    CanonicalSpki.FingerprintOf(key.ExportSubjectPublicKeyInfo()).Value,
+                    CanonicalSpki.FromUncompressedPoint(compressed).Error?.Category, CanonicalSpki.FromUncompressedPoint(raw.Take(64).ToArray()).Error?.Category,
+                    CanonicalSpki.FromUncompressedPoint(offCurve).Error?.Category, CanonicalSpki.FromUncompressedPoint(mislabelled).Error?.Category,
+                    CanonicalSpki.FromUncompressedPoint(null!).Error?.Category);
+            })
+        .TheTest
+        .ShouldPass<RawPointOutcome>((because, _, outcome) =>
+        {
+            because.ItsTrue("the raw point wraps to exactly .NET's named-curve SPKI", outcome.Wrapped != null && outcome.Wrapped.SequenceEqual(outcome.DotNet));
+            because.ItsTrue("so it describes with the same fingerprint as the key's SPKI", outcome.DescribedFingerprint != null && outcome.DescribedFingerprint == outcome.SpkiFingerprint);
+            because.ItsTrue("a compressed point, a short one, an off-curve one, a mislabelled one and null are each refused as invalid requests",
+                outcome.Compressed == DeviceKeyErrorCategory.InvalidRequest && outcome.Short == DeviceKeyErrorCategory.InvalidRequest
+                && outcome.OffCurve == DeviceKeyErrorCategory.InvalidRequest && outcome.Mislabelled == DeviceKeyErrorCategory.InvalidRequest && outcome.Null == DeviceKeyErrorCategory.InvalidRequest);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void RefuseAKeyThatIsNotP256()
     {
         When.A<string>("describes a P-384 key and some bytes that aren't a key",
@@ -129,6 +192,11 @@ public class CanonicalSpkiDescribeShould : UnitTestMenuContainer
     }
 
     private sealed record DescribeOutcome(DeviceKeyInfo Stored, DeviceKeyInfo Described, string FingerprintOf, bool IsPublic);
+
+    private sealed record AttestationOutcome(DeviceKeyAttestation Given, DeviceKeyInfo With, DeviceKeyInfo Without);
+
+    private sealed record RawPointOutcome(byte[] DotNet, byte[]? Wrapped, string? DescribedFingerprint, string? SpkiFingerprint, DeviceKeyErrorCategory? Compressed,
+        DeviceKeyErrorCategory? Short, DeviceKeyErrorCategory? OffCurve, DeviceKeyErrorCategory? Mislabelled, DeviceKeyErrorCategory? Null);
 
     private sealed record RefuseOutcome(string P384, string Garbage);
 
