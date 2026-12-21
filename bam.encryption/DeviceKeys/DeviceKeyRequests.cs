@@ -1,12 +1,29 @@
 namespace Bam.Encryption.DeviceKeys;
 
 /// <summary>
-/// The request checks every store makes before doing anything, so all stores refuse the same requests with the same
-/// categories. Each returns null when the request may proceed.
+/// The request checks every <see cref="IDeviceKeyStore"/> makes before doing anything, so all stores, in this assembly
+/// and outside it (the native stores in bam.maui), refuse the same requests with the same categories. Each check returns
+/// null when the request may proceed, and otherwise the failure the store returns as is. Every check refuses first a
+/// cancelled token (<see cref="DeviceKeyErrorCategory.Cancelled"/>) and then a disposed store
+/// (<see cref="DeviceKeyErrorCategory.NotSupported"/>).
 /// </summary>
-internal static class DeviceKeyRequests
+public static class DeviceKeyRequests
 {
-    internal static DeviceKeyResult<T>? CheckCreate<T>(DeviceKeyCreateRequest? request, IReadOnlyList<DeviceKeyAccess> supported, DeviceKeyProtection protection, CancellationToken cancellationToken, bool disposed)
+    /// <summary>
+    /// Checks a create request. After the common checks, it refuses as <see cref="DeviceKeyErrorCategory.InvalidRequest"/>
+    /// a missing request, a scope or alias that isn't a valid name (<see cref="DeviceKeyId.IsValidName"/>; a null alias is
+    /// allowed and means generate one), and an undefined access or protection value. It refuses as
+    /// <see cref="DeviceKeyErrorCategory.NotSupported"/> an access the store can't enforce and a minimum protection
+    /// above the store's.
+    /// </summary>
+    /// <typeparam name="T">The result type of the store operation.</typeparam>
+    /// <param name="request">The create request.</param>
+    /// <param name="supported">The access policies this store can enforce.</param>
+    /// <param name="protection">The protection this store gives its keys.</param>
+    /// <param name="cancellationToken">The operation's cancellation token.</param>
+    /// <param name="disposed">Whether the store has been disposed.</param>
+    /// <returns>Null when the request may proceed; otherwise the failure to return.</returns>
+    public static DeviceKeyResult<T>? CheckCreate<T>(DeviceKeyCreateRequest? request, IReadOnlyList<DeviceKeyAccess> supported, DeviceKeyProtection protection, CancellationToken cancellationToken, bool disposed)
     {
         DeviceKeyResult<T>? common = CheckCommon<T>(cancellationToken, disposed);
         if (common != null)
@@ -44,7 +61,17 @@ internal static class DeviceKeyRequests
         return null;
     }
 
-    internal static DeviceKeyResult<T>? CheckSign<T>(DeviceKeyId? id, byte[]? data, CancellationToken cancellationToken, bool disposed)
+    /// <summary>
+    /// Checks a sign request: the key id as <see cref="CheckId{T}"/> does, then refuses empty or missing data as
+    /// <see cref="DeviceKeyErrorCategory.InvalidRequest"/>.
+    /// </summary>
+    /// <typeparam name="T">The result type of the store operation.</typeparam>
+    /// <param name="id">The key to sign with.</param>
+    /// <param name="data">The bytes to sign.</param>
+    /// <param name="cancellationToken">The operation's cancellation token.</param>
+    /// <param name="disposed">Whether the store has been disposed.</param>
+    /// <returns>Null when the request may proceed; otherwise the failure to return.</returns>
+    public static DeviceKeyResult<T>? CheckSign<T>(DeviceKeyId? id, byte[]? data, CancellationToken cancellationToken, bool disposed)
     {
         DeviceKeyResult<T>? checkedId = CheckId<T>(id, cancellationToken, disposed);
         if (checkedId != null)
@@ -58,7 +85,16 @@ internal static class DeviceKeyRequests
         return null;
     }
 
-    internal static DeviceKeyResult<T>? CheckId<T>(DeviceKeyId? id, CancellationToken cancellationToken, bool disposed)
+    /// <summary>
+    /// Checks a request naming one key. After the common checks, it refuses a missing or invalid id
+    /// (<see cref="DeviceKeyId.IsValid"/>) as <see cref="DeviceKeyErrorCategory.InvalidRequest"/>.
+    /// </summary>
+    /// <typeparam name="T">The result type of the store operation.</typeparam>
+    /// <param name="id">The key the request names.</param>
+    /// <param name="cancellationToken">The operation's cancellation token.</param>
+    /// <param name="disposed">Whether the store has been disposed.</param>
+    /// <returns>Null when the request may proceed; otherwise the failure to return.</returns>
+    public static DeviceKeyResult<T>? CheckId<T>(DeviceKeyId? id, CancellationToken cancellationToken, bool disposed)
     {
         DeviceKeyResult<T>? common = CheckCommon<T>(cancellationToken, disposed);
         if (common != null)
@@ -72,7 +108,16 @@ internal static class DeviceKeyRequests
         return null;
     }
 
-    internal static DeviceKeyResult<T>? CheckScope<T>(string? scope, CancellationToken cancellationToken, bool disposed)
+    /// <summary>
+    /// Checks a request naming a scope, such as a listing. After the common checks, it refuses a scope that isn't a valid
+    /// name as <see cref="DeviceKeyErrorCategory.InvalidRequest"/>.
+    /// </summary>
+    /// <typeparam name="T">The result type of the store operation.</typeparam>
+    /// <param name="scope">The scope the request names.</param>
+    /// <param name="cancellationToken">The operation's cancellation token.</param>
+    /// <param name="disposed">Whether the store has been disposed.</param>
+    /// <returns>Null when the request may proceed; otherwise the failure to return.</returns>
+    public static DeviceKeyResult<T>? CheckScope<T>(string? scope, CancellationToken cancellationToken, bool disposed)
     {
         DeviceKeyResult<T>? common = CheckCommon<T>(cancellationToken, disposed);
         if (common != null)
@@ -86,7 +131,11 @@ internal static class DeviceKeyRequests
         return null;
     }
 
-    internal static DeviceKeyResult<T> NotFound<T>(DeviceKeyId id)
+    /// <summary>The <see cref="DeviceKeyErrorCategory.KeyNotFound"/> failure a store returns when it holds no key with this id.</summary>
+    /// <typeparam name="T">The result type of the store operation.</typeparam>
+    /// <param name="id">The key that wasn't found.</param>
+    /// <returns>The failure, naming the alias and scope.</returns>
+    public static DeviceKeyResult<T> NotFound<T>(DeviceKeyId id)
     {
         return DeviceKeyResult<T>.Failure(DeviceKeyErrorCategory.KeyNotFound, $"No key '{id.Alias}' in scope '{id.Scope}'.");
     }
