@@ -169,7 +169,7 @@ public sealed class WindowsTpmDeviceKeyStore : IDeviceKeyStore
         }
         catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
         {
-            return Task.FromResult(DeviceKeyResult<IReadOnlyList<DeviceKeyInfo>>.Failure(DeviceKeyErrorCategory.PlatformFailure, $"The scope's key records could not be read: {ex.Message}"));
+            return Task.FromResult(DeviceKeyResult<IReadOnlyList<DeviceKeyInfo>>.Failure(DeviceKeyErrorCategory.PlatformFailure, $"The scope's key records could not be read: {ExceptionText(ex)}"));
         }
         foreach (FileInfo record in records)
         {
@@ -274,7 +274,7 @@ public sealed class WindowsTpmDeviceKeyStore : IDeviceKeyStore
                 }
                 catch (CryptographicException ex)
                 {
-                    return new TpmAttempt<bool>(DeviceKeyResult<bool>.Failure(DeviceKeyErrorCategory.PlatformFailure, ex.Message), true);
+                    return new TpmAttempt<bool>(DeviceKeyResult<bool>.Failure(DeviceKeyErrorCategory.PlatformFailure, ExceptionText(ex)), true);
                 }
             }, cancellationToken);
             if (probed.GateFailed)
@@ -316,7 +316,7 @@ public sealed class WindowsTpmDeviceKeyStore : IDeviceKeyStore
         }
         catch (Exception ex) when (ex is WaitHandleCannotBeOpenedException || ex is UnauthorizedAccessException || ex is IOException)
         {
-            return DeviceKeyResult<DeviceKeyInfo>.Failure(DeviceKeyErrorCategory.PlatformFailure, $"The claim on key '{id.Alias}' could not be opened: {ex.Message}");
+            return DeviceKeyResult<DeviceKeyInfo>.Failure(DeviceKeyErrorCategory.PlatformFailure, $"The claim on key '{id.Alias}' could not be opened: {ExceptionText(ex)}");
         }
         using (claim)
         {
@@ -355,7 +355,7 @@ public sealed class WindowsTpmDeviceKeyStore : IDeviceKeyStore
         }
         catch (CryptographicException ex)
         {
-            return new TpmAttempt<DeviceKeyInfo>(DeviceKeyResult<DeviceKeyInfo>.Failure(DeviceKeyErrorCategory.PlatformFailure, $"The TPM could not be asked about the key: {ex.Message}"), true);
+            return new TpmAttempt<DeviceKeyInfo>(DeviceKeyResult<DeviceKeyInfo>.Failure(DeviceKeyErrorCategory.PlatformFailure, $"The TPM could not be asked about the key: {ExceptionText(ex)}"), true);
         }
         // No TPM key under this name, so any record here is a leftover (a cleared TPM, a crash): the new record
         // replaces it.
@@ -377,7 +377,7 @@ public sealed class WindowsTpmDeviceKeyStore : IDeviceKeyStore
             // likely busy and the next try may work.
             return ExistsQuietly(id, provider)
                 ? new TpmAttempt<DeviceKeyInfo>(AlreadyExists(id), false)
-                : new TpmAttempt<DeviceKeyInfo>(DeviceKeyResult<DeviceKeyInfo>.Failure(DeviceKeyErrorCategory.PlatformFailure, $"The TPM did not create the key: {ex.Message}"), true);
+                : new TpmAttempt<DeviceKeyInfo>(DeviceKeyResult<DeviceKeyInfo>.Failure(DeviceKeyErrorCategory.PlatformFailure, $"The TPM did not create the key: {ExceptionText(ex)}"), true);
         }
         using (key)
         {
@@ -396,7 +396,7 @@ public sealed class WindowsTpmDeviceKeyStore : IDeviceKeyStore
             {
                 // This call created the key and holds the claim, so removing it removes nobody else's key.
                 string rollback = DeleteQuietly(key);
-                return new TpmAttempt<DeviceKeyInfo>(DeviceKeyResult<DeviceKeyInfo>.Failure(DeviceKeyErrorCategory.PlatformFailure, $"The key's record could not be written, so the key was not kept: {ex.Message}{rollback}"), false);
+                return new TpmAttempt<DeviceKeyInfo>(DeviceKeyResult<DeviceKeyInfo>.Failure(DeviceKeyErrorCategory.PlatformFailure, $"The key's record could not be written, so the key was not kept: {ExceptionText(ex)}{rollback}"), false);
             }
         }
     }
@@ -421,12 +421,12 @@ public sealed class WindowsTpmDeviceKeyStore : IDeviceKeyStore
             catch (ArgumentException ex)
             {
                 // A key under this name that is not an ECDSA key: retrying won't help.
-                return new TpmAttempt<DeviceKeySignature>(DeviceKeyResult<DeviceKeySignature>.Failure(DeviceKeyErrorCategory.PlatformFailure, $"The TPM did not sign: {ex.Message}"), false);
+                return new TpmAttempt<DeviceKeySignature>(DeviceKeyResult<DeviceKeySignature>.Failure(DeviceKeyErrorCategory.PlatformFailure, $"The TPM did not sign: {ExceptionText(ex)}"), false);
             }
             catch (CryptographicException ex)
             {
                 // Usually a TPM busy with another program; try again shortly.
-                return new TpmAttempt<DeviceKeySignature>(DeviceKeyResult<DeviceKeySignature>.Failure(DeviceKeyErrorCategory.PlatformFailure, $"The TPM did not sign: {ex.Message}"), true);
+                return new TpmAttempt<DeviceKeySignature>(DeviceKeyResult<DeviceKeySignature>.Failure(DeviceKeyErrorCategory.PlatformFailure, $"The TPM did not sign: {ExceptionText(ex)}"), true);
             }
         }, cancellationToken).Result;
     }
@@ -464,11 +464,11 @@ public sealed class WindowsTpmDeviceKeyStore : IDeviceKeyStore
             }
             catch (CryptographicException ex)
             {
-                return new TpmAttempt<DeviceKeyInfo>(DeviceKeyResult<DeviceKeyInfo>.Failure(DeviceKeyErrorCategory.PlatformFailure, $"The TPM did not open the key: {ex.Message}"), true);
+                return new TpmAttempt<DeviceKeyInfo>(DeviceKeyResult<DeviceKeyInfo>.Failure(DeviceKeyErrorCategory.PlatformFailure, $"The TPM did not open the key: {ExceptionText(ex)}"), true);
             }
             catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is ArgumentException)
             {
-                return new TpmAttempt<DeviceKeyInfo>(DeviceKeyResult<DeviceKeyInfo>.Failure(DeviceKeyErrorCategory.PlatformFailure, $"The key could not be read: {ex.Message}"), false);
+                return new TpmAttempt<DeviceKeyInfo>(DeviceKeyResult<DeviceKeyInfo>.Failure(DeviceKeyErrorCategory.PlatformFailure, $"The key could not be read: {ExceptionText(ex)}"), false);
             }
         }, cancellationToken);
     }
@@ -489,7 +489,7 @@ public sealed class WindowsTpmDeviceKeyStore : IDeviceKeyStore
             }
             catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
             {
-                return new TpmAttempt<bool>(DeviceKeyResult<bool>.Failure(DeviceKeyErrorCategory.PlatformFailure, $"The key's record could not be removed, so nothing was deleted: {ex.Message}"), false);
+                return new TpmAttempt<bool>(DeviceKeyResult<bool>.Failure(DeviceKeyErrorCategory.PlatformFailure, $"The key's record could not be removed, so nothing was deleted: {ExceptionText(ex)}"), false);
             }
             CngProvider provider = new CngProvider(ProviderName);
             try
@@ -504,7 +504,7 @@ public sealed class WindowsTpmDeviceKeyStore : IDeviceKeyStore
             }
             catch (CryptographicException ex)
             {
-                return new TpmAttempt<bool>(DeviceKeyResult<bool>.Failure(DeviceKeyErrorCategory.PlatformFailure, $"The TPM did not delete the key: {ex.Message}"), true);
+                return new TpmAttempt<bool>(DeviceKeyResult<bool>.Failure(DeviceKeyErrorCategory.PlatformFailure, $"The TPM did not delete the key: {ExceptionText(ex)}"), true);
             }
         }, cancellationToken).Result;
     }
@@ -544,7 +544,7 @@ public sealed class WindowsTpmDeviceKeyStore : IDeviceKeyStore
         }
         catch (Exception ex) when (ex is WaitHandleCannotBeOpenedException || ex is UnauthorizedAccessException || ex is IOException)
         {
-            return new TpmAttempt<T>(DeviceKeyResult<T>.Failure(DeviceKeyErrorCategory.PlatformFailure, $"The TPM gate could not be opened: {ex.Message}"), true, GateFailed: true);
+            return new TpmAttempt<T>(DeviceKeyResult<T>.Failure(DeviceKeyErrorCategory.PlatformFailure, $"The TPM gate could not be opened: {ExceptionText(ex)}"), true, GateFailed: true);
         }
         using (gate)
         {
@@ -592,6 +592,15 @@ public sealed class WindowsTpmDeviceKeyStore : IDeviceKeyStore
         return index == WaitHandle.WaitTimeout ? Taken.TimedOut : Taken.Cancelled;
     }
 
+    /// <summary>
+    /// Names an exception for a failure message by its type and HResult. Its own text is left out: the OS puts the record
+    /// file's path, the claim mutex's name or the CNG key name in it, and each of those carries the scope (bam.encryption#79).
+    /// </summary>
+    private static string ExceptionText(Exception ex)
+    {
+        return $"{ex.GetType().Name} (0x{ex.HResult:X8})";
+    }
+
     private FileInfo RecordFileOf(DeviceKeyId id)
     {
         return new FileInfo(Path.Combine(_records.FullName, id.Scope, id.Alias + ".json"));
@@ -625,7 +634,7 @@ public sealed class WindowsTpmDeviceKeyStore : IDeviceKeyStore
         }
         catch (CryptographicException ex)
         {
-            return $" Removing the key also failed: {ex.Message}";
+            return $" Removing the key also failed: {ExceptionText(ex)}";
         }
     }
 

@@ -134,7 +134,7 @@ public static class DeviceKeyRequests
     /// <summary>The <see cref="DeviceKeyErrorCategory.KeyNotFound"/> failure a store returns when it holds no key with this id.</summary>
     /// <typeparam name="T">The result type of the store operation.</typeparam>
     /// <param name="id">The key that wasn't found.</param>
-    /// <returns>The failure, naming the alias and scope.</returns>
+    /// <returns>The failure, naming the alias but not the scope (bam.encryption#79).</returns>
     public static DeviceKeyResult<T> NotFound<T>(DeviceKeyId id)
     {
         return DeviceKeyResult<T>.Failure(DeviceKeyErrorCategory.KeyNotFound, $"No key '{id.Alias}' in this scope.");

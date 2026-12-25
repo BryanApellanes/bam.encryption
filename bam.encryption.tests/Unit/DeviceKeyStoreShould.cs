@@ -596,6 +596,58 @@ public class DeviceKeyStoreShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    public void KeepTheScopeOutOfTpmFailuresTheOsDescribes()
+    {
+        WindowsTpmDeviceKeyStore probe = new WindowsTpmDeviceKeyStore();
+        DeviceKeyCapabilities capabilities = probe.GetCapabilitiesAsync().GetAwaiter().GetResult();
+        Skip.Unless(capabilities.IsSupported, $"no usable TPM here: {capabilities.Reason}");
+
+        DirectoryInfo records = new DirectoryInfo(Path.Combine(Path.GetTempPath(), "bam-devicekeys-" + Guid.NewGuid().ToString("N")));
+        string scope = "marker79." + DeviceKeyId.NewAlias();
+        When.A<WindowsTpmDeviceKeyStore>("fails to write a record where a file blocks the scope, then holds a key's record open while reading, listing and deleting it (bam.encryption#79)",
+            () => new WindowsTpmDeviceKeyStore(records, TimeProvider.System),
+            (store) =>
+            {
+                records.Create();
+                string blocker = Path.Combine(records.FullName, scope);
+                File.WriteAllText(blocker, "not a directory");
+                string? write = store.CreateAsync(new DeviceKeyCreateRequest { Scope = scope, Alias = "k1" }).GetAwaiter().GetResult().Error?.Message;
+                File.Delete(blocker);
+                DeviceKeyId id = new DeviceKeyId(scope, "k1");
+                try
+                {
+                    store.CreateAsync(new DeviceKeyCreateRequest { Scope = scope, Alias = "k1" }).GetAwaiter().GetResult();
+                    string? read;
+                    string? list;
+                    string? delete;
+                    using (FileStream held = new FileStream(Path.Combine(records.FullName, scope, "k1.json"), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                    {
+                        read = store.GetAsync(id).GetAwaiter().GetResult().Error?.Message;
+                        list = store.ListAsync(scope).GetAwaiter().GetResult().Error?.Message;
+                        delete = store.DeleteAsync(id).GetAwaiter().GetResult().Error?.Message;
+                    }
+                    return new TpmRedactionOutcome(write, read, list, delete);
+                }
+                finally
+                {
+                    store.DeleteAsync(id).GetAwaiter().GetResult();
+                }
+            })
+        .TheTest
+        .ShouldPass<TpmRedactionOutcome>((because, _, outcome) =>
+        {
+            because.ItsTrue($"a record that can't be written fails without the scope ({outcome.Write})", outcome.Write is not null && !outcome.Write.Contains("marker79", StringComparison.OrdinalIgnoreCase));
+            because.ItsTrue($"so does a record held open on read ({outcome.Read})", outcome.Read is not null && !outcome.Read.Contains("marker79", StringComparison.OrdinalIgnoreCase));
+            because.ItsTrue($"on list ({outcome.List})", outcome.List is not null && !outcome.List.Contains("marker79", StringComparison.OrdinalIgnoreCase));
+            because.ItsTrue($"and on delete ({outcome.Delete})", outcome.Delete is not null && !outcome.Delete.Contains("marker79", StringComparison.OrdinalIgnoreCase));
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+        DeleteQuietly(records);
+    }
+
+    [UnitTest]
     public void RefuseOversizedAndDeeplyNestedKeysWithoutOverflowingTheStack()
     {
         When.A<string>("canonicalises a padded key and nested ASN.1 under and over the length limit",
@@ -1436,6 +1488,8 @@ public class DeviceKeyStoreShould : UnitTestMenuContainer
     private sealed record FingerprintOutcome(string? Named, string? Explicit, string? Compressed, string BouncyCastle, bool CanonicalMatchesDotNet);
 
     private sealed record RefusalOutcome(DeviceKeyErrorCategory? P384, DeviceKeyErrorCategory? Rsa, DeviceKeyErrorCategory? Garbage, DeviceKeyErrorCategory? Empty);
+
+    private sealed record TpmRedactionOutcome(string? Write, string? Read, string? List, string? Delete);
 
     private sealed record RedactionOutcome(string Formatted, string? Duplicate, string? Missing, string? BadScope, string? BadListScope);
 
