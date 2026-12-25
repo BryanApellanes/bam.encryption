@@ -111,7 +111,7 @@ public class DeviceKeyRequestsShould : UnitTestMenuContainer
             because.ItsTrue($"a disposed store is refused before the scope is looked at ({outcome.ScopeDisposed})", outcome.ScopeDisposed == DeviceKeyErrorCategory.NotSupported);
             because.ItsTrue($"a bad scope is InvalidRequest ({outcome.ScopeBad})", outcome.ScopeBad == DeviceKeyErrorCategory.InvalidRequest);
             because.ItsTrue($"NotFound is KeyNotFound ({outcome.NotFound})", outcome.NotFound == DeviceKeyErrorCategory.KeyNotFound);
-            because.ItsTrue($"and names the alias and scope ({outcome.NotFoundMessage})", outcome.NotFoundMessage.Contains("laptop") && outcome.NotFoundMessage.Contains(Scope));
+            because.ItsTrue($"and names the alias but not the scope ({outcome.NotFoundMessage})", outcome.NotFoundMessage.Contains("laptop") && !outcome.NotFoundMessage.Contains(Scope));
         })
         .SoBeHappy()
         .UnlessItFailed();
