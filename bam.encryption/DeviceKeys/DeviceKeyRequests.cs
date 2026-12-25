@@ -36,7 +36,7 @@ public static class DeviceKeyRequests
         }
         if (!DeviceKeyId.IsValidName(request.Scope))
         {
-            return DeviceKeyResult<T>.Failure(DeviceKeyErrorCategory.InvalidRequest, $"'{request.Scope}' is not a valid scope.");
+            return DeviceKeyResult<T>.Failure(DeviceKeyErrorCategory.InvalidRequest, "The scope is not valid.");
         }
         if (request.Alias != null && !DeviceKeyId.IsValidName(request.Alias))
         {
@@ -126,7 +126,7 @@ public static class DeviceKeyRequests
         }
         if (!DeviceKeyId.IsValidName(scope))
         {
-            return DeviceKeyResult<T>.Failure(DeviceKeyErrorCategory.InvalidRequest, $"'{scope}' is not a valid scope.");
+            return DeviceKeyResult<T>.Failure(DeviceKeyErrorCategory.InvalidRequest, "The scope is not valid.");
         }
         return null;
     }
@@ -137,7 +137,7 @@ public static class DeviceKeyRequests
     /// <returns>The failure, naming the alias and scope.</returns>
     public static DeviceKeyResult<T> NotFound<T>(DeviceKeyId id)
     {
-        return DeviceKeyResult<T>.Failure(DeviceKeyErrorCategory.KeyNotFound, $"No key '{id.Alias}' in scope '{id.Scope}'.");
+        return DeviceKeyResult<T>.Failure(DeviceKeyErrorCategory.KeyNotFound, $"No key '{id.Alias}' in this scope.");
     }
 
     private static DeviceKeyResult<T>? CheckCommon<T>(CancellationToken cancellationToken, bool disposed)

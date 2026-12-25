@@ -169,7 +169,7 @@ public sealed class WindowsTpmDeviceKeyStore : IDeviceKeyStore
         }
         catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
         {
-            return Task.FromResult(DeviceKeyResult<IReadOnlyList<DeviceKeyInfo>>.Failure(DeviceKeyErrorCategory.PlatformFailure, $"The key records for scope '{scope}' could not be read: {ex.Message}"));
+            return Task.FromResult(DeviceKeyResult<IReadOnlyList<DeviceKeyInfo>>.Failure(DeviceKeyErrorCategory.PlatformFailure, $"The scope's key records could not be read: {ex.Message}"));
         }
         foreach (FileInfo record in records)
         {
@@ -192,7 +192,7 @@ public sealed class WindowsTpmDeviceKeyStore : IDeviceKeyStore
             // Anything else (a busy TPM, a gate that can't be taken, a record that can't be read, a cancelled wait)
             // says nothing about whether the key exists, so a list without it would be a wrong answer.
             DeviceKeyErrorCategory category = described.Result.Error?.Category == DeviceKeyErrorCategory.Cancelled ? DeviceKeyErrorCategory.Cancelled : DeviceKeyErrorCategory.PlatformFailure;
-            return Task.FromResult(DeviceKeyResult<IReadOnlyList<DeviceKeyInfo>>.Failure(category, $"Scope '{scope}' could not be listed completely: {described.Result.Error?.Message}"));
+            return Task.FromResult(DeviceKeyResult<IReadOnlyList<DeviceKeyInfo>>.Failure(category, $"The scope could not be listed completely: {described.Result.Error?.Message}"));
         }
         List<DeviceKeyInfo> ordered = keys.OrderBy(info => info.CreatedUtc).ThenBy(info => info.Id.Alias, StringComparer.Ordinal).ToList();
         return Task.FromResult(DeviceKeyResult<IReadOnlyList<DeviceKeyInfo>>.Success(ordered));
@@ -316,7 +316,7 @@ public sealed class WindowsTpmDeviceKeyStore : IDeviceKeyStore
         }
         catch (Exception ex) when (ex is WaitHandleCannotBeOpenedException || ex is UnauthorizedAccessException || ex is IOException)
         {
-            return DeviceKeyResult<DeviceKeyInfo>.Failure(DeviceKeyErrorCategory.PlatformFailure, $"The claim on key '{id.Alias}' in scope '{id.Scope}' could not be opened: {ex.Message}");
+            return DeviceKeyResult<DeviceKeyInfo>.Failure(DeviceKeyErrorCategory.PlatformFailure, $"The claim on key '{id.Alias}' could not be opened: {ex.Message}");
         }
         using (claim)
         {
@@ -327,7 +327,7 @@ public sealed class WindowsTpmDeviceKeyStore : IDeviceKeyStore
             }
             if (taken == Taken.TimedOut)
             {
-                return DeviceKeyResult<DeviceKeyInfo>.Failure(DeviceKeyErrorCategory.PlatformFailure, $"Another caller has been creating key '{id.Alias}' in scope '{id.Scope}' for {_settings.ClaimTimeout.TotalSeconds:0.#} seconds; try again.");
+                return DeviceKeyResult<DeviceKeyInfo>.Failure(DeviceKeyErrorCategory.PlatformFailure, $"Another caller has been creating key '{id.Alias}' for {_settings.ClaimTimeout.TotalSeconds:0.#} seconds; try again.");
             }
             try
             {
@@ -452,11 +452,11 @@ public sealed class WindowsTpmDeviceKeyStore : IDeviceKeyStore
                 DeviceKeyRecord? record = ReadRecord(file);
                 if (record == null)
                 {
-                    return new TpmAttempt<DeviceKeyInfo>(DeviceKeyResult<DeviceKeyInfo>.Failure(DeviceKeyErrorCategory.PlatformFailure, $"The record for key '{id.Alias}' in scope '{id.Scope}' is missing or unreadable."), false, Skippable: true);
+                    return new TpmAttempt<DeviceKeyInfo>(DeviceKeyResult<DeviceKeyInfo>.Failure(DeviceKeyErrorCategory.PlatformFailure, $"The record for key '{id.Alias}' is missing or unreadable."), false, Skippable: true);
                 }
                 if (!Enum.IsDefined(record.Access) || !Supported.Contains(record.Access))
                 {
-                    return new TpmAttempt<DeviceKeyInfo>(DeviceKeyResult<DeviceKeyInfo>.Failure(DeviceKeyErrorCategory.PlatformFailure, $"The record for key '{id.Alias}' in scope '{id.Scope}' names access '{record.Access}', which this store does not create."), false, Skippable: true);
+                    return new TpmAttempt<DeviceKeyInfo>(DeviceKeyResult<DeviceKeyInfo>.Failure(DeviceKeyErrorCategory.PlatformFailure, $"The record for key '{id.Alias}' names access '{record.Access}', which this store does not create."), false, Skippable: true);
                 }
                 using CngKey key = CngKey.Open(KeyNameOf(id), provider);
                 using ECDsaCng ecdsa = new ECDsaCng(key);
@@ -599,7 +599,7 @@ public sealed class WindowsTpmDeviceKeyStore : IDeviceKeyStore
 
     private static DeviceKeyResult<DeviceKeyInfo> AlreadyExists(DeviceKeyId id)
     {
-        return DeviceKeyResult<DeviceKeyInfo>.Failure(DeviceKeyErrorCategory.AlreadyExists, $"A key '{id.Alias}' already exists in scope '{id.Scope}'.");
+        return DeviceKeyResult<DeviceKeyInfo>.Failure(DeviceKeyErrorCategory.AlreadyExists, $"A key '{id.Alias}' already exists in this scope.");
     }
 
     [SupportedOSPlatform("windows")]

@@ -34,6 +34,16 @@ public sealed record DeviceKeyId(string Scope, string Alias)
     private static readonly Regex DeviceNamePattern = new Regex(@"\A(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|\z)", RegexOptions.CultureInvariant);
 
     /// <summary>
+    /// Names the key by its alias only. The scope is often an account or derived handle, so it stays out of anything
+    /// formatted for a log or a message (bam.encryption#79).
+    /// </summary>
+    /// <returns><c>DeviceKeyId { Scope = (redacted), Alias = &lt;alias&gt; }</c>.</returns>
+    public override string ToString()
+    {
+        return $"DeviceKeyId {{ Scope = (redacted), Alias = {Alias} }}";
+    }
+
+    /// <summary>
     /// Whether <paramref name="value"/> is a valid scope or alias.
     /// </summary>
     /// <param name="value">The candidate.</param>

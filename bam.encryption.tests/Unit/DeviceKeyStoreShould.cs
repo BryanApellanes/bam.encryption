@@ -155,6 +155,36 @@ public class DeviceKeyStoreShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void KeepTheScopeOutOfIdsAndMessages()
+    {
+        When.A<InMemoryDeviceKeyStore>("formats an id and makes a duplicate, a missing key and a bad scope, all with a marker scope (bam.encryption#79)",
+            () => new InMemoryDeviceKeyStore(),
+            (store) =>
+            {
+                const string marker = "marker.handle.79";
+                DeviceKeyId id = store.CreateAsync(new DeviceKeyCreateRequest { Scope = marker, Alias = "laptop", MinimumProtection = DeviceKeyProtection.Software }).GetAwaiter().GetResult().Value!.Id;
+                string? duplicate = store.CreateAsync(new DeviceKeyCreateRequest { Scope = marker, Alias = "laptop", MinimumProtection = DeviceKeyProtection.Software }).GetAwaiter().GetResult().Error?.Message;
+                string? missing = store.SignAsync(new DeviceKeyId(marker, "phone"), new byte[] { 1 }).GetAwaiter().GetResult().Error?.Message;
+                string? badScope = store.CreateAsync(new DeviceKeyCreateRequest { Scope = "Marker.Handle.79", MinimumProtection = DeviceKeyProtection.Software }).GetAwaiter().GetResult().Error?.Message;
+                string? badListScope = store.ListAsync("Marker.Handle.79").GetAwaiter().GetResult().Error?.Message;
+                return new RedactionOutcome(id.ToString(), duplicate, missing, badScope, badListScope);
+            })
+        .TheTest
+        .ShouldPass<RedactionOutcome>((because, _, outcome) =>
+        {
+            because.ItsTrue($"an id formats with its alias and without its scope ({outcome.Formatted})", outcome.Formatted == "DeviceKeyId { Scope = (redacted), Alias = laptop }");
+            because.ItsTrue($"a duplicate names the alias, not the scope ({outcome.Duplicate})", outcome.Duplicate is not null && outcome.Duplicate.Contains("'laptop'") && !Names(outcome.Duplicate));
+            because.ItsTrue($"so does a missing key ({outcome.Missing})", outcome.Missing is not null && outcome.Missing.Contains("'phone'") && !Names(outcome.Missing));
+            because.ItsTrue($"a bad scope is refused without being repeated ({outcome.BadScope})", outcome.BadScope is not null && !Names(outcome.BadScope));
+            because.ItsTrue($"listing a bad scope too ({outcome.BadListScope})", outcome.BadListScope is not null && !Names(outcome.BadListScope));
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    private static bool Names(string message) => message.Contains("marker.handle.79", StringComparison.OrdinalIgnoreCase);
+
+    [UnitTest]
     public void ListOnlyTheKeysOfOneScopeOldestFirst()
     {
         When.A<InMemoryDeviceKeyStore>("creates keys in two scopes at different times",
@@ -1406,6 +1436,8 @@ public class DeviceKeyStoreShould : UnitTestMenuContainer
     private sealed record FingerprintOutcome(string? Named, string? Explicit, string? Compressed, string BouncyCastle, bool CanonicalMatchesDotNet);
 
     private sealed record RefusalOutcome(DeviceKeyErrorCategory? P384, DeviceKeyErrorCategory? Rsa, DeviceKeyErrorCategory? Garbage, DeviceKeyErrorCategory? Empty);
+
+    private sealed record RedactionOutcome(string Formatted, string? Duplicate, string? Missing, string? BadScope, string? BadListScope);
 
     private sealed record CategoryOutcome(DeviceKeyErrorCategory? Biometry, DeviceKeyErrorCategory? DefaultMinimum, DeviceKeyErrorCategory? StrongBox, DeviceKeyErrorCategory? Duplicate, DeviceKeyErrorCategory? BadScope, DeviceKeyErrorCategory? EmptyData, DeviceKeyErrorCategory? Cancel, bool FirstDelete, bool SecondDeleteIdempotent, DeviceKeyErrorCategory? AfterDelete);
 
