@@ -70,7 +70,7 @@ public sealed class DeviceKeySignatureGenerator : X509SignatureGenerator
         string? problem = SpkiProblem(spki);
         if (problem is not null)
         {
-            throw new ArgumentException($"Device key '{key.Id.Scope}/{key.Id.Alias}' can't sign certificates: {problem}", nameof(key));
+            throw new ArgumentException($"Device key '{key.Id.Alias}' can't sign certificates: {problem}", nameof(key));
         }
 
         _store = store;
@@ -108,7 +108,7 @@ public sealed class DeviceKeySignatureGenerator : X509SignatureGenerator
         string? problem = SpkiProblem(found.Value.PublicKeySpki);
         if (problem is not null)
         {
-            return DeviceKeyResult<DeviceKeySignatureGenerator>.Failure(DeviceKeyErrorCategory.InvalidRequest, $"Device key '{id.Scope}/{id.Alias}' can't sign certificates: {problem}");
+            return DeviceKeyResult<DeviceKeySignatureGenerator>.Failure(DeviceKeyErrorCategory.InvalidRequest, $"Device key '{id.Alias}' can't sign certificates: {problem}");
         }
 
         return DeviceKeyResult<DeviceKeySignatureGenerator>.Success(new DeviceKeySignatureGenerator(store, found.Value, promptReason, cancellationToken));
@@ -148,7 +148,7 @@ public sealed class DeviceKeySignatureGenerator : X509SignatureGenerator
         RequireSha256(hashAlgorithm);
         if (_access != DeviceKeyAccess.None && SynchronizationContext.Current is not null)
         {
-            throw new InvalidOperationException($"Device key '{_id.Scope}/{_id.Alias}' needs a user-presence prompt ({_access}), and signing blocks this thread, which has a synchronization context (a UI thread?). Issue the certificate from a background thread.");
+            throw new InvalidOperationException($"Device key '{_id.Alias}' needs a user-presence prompt ({_access}), and signing blocks this thread, which has a synchronization context (a UI thread?). Issue the certificate from a background thread.");
         }
 
         CancellationToken token = _cancellationToken;
@@ -278,7 +278,7 @@ public sealed class DeviceKeySigningException : CryptographicException
     /// <param name="keyId">The key that didn't sign.</param>
     /// <param name="error">The store's reason.</param>
     public DeviceKeySigningException(DeviceKeyId keyId, DeviceKeyError error)
-        : base($"Device key '{keyId.Scope}/{keyId.Alias}' did not sign ({error.Category}): {error.Message}")
+        : base($"Device key '{keyId.Alias}' did not sign ({error.Category}): {error.Message}")
     {
         KeyId = keyId;
         Error = error;

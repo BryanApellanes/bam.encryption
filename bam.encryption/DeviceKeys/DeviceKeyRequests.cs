@@ -36,7 +36,7 @@ public static class DeviceKeyRequests
         }
         if (!DeviceKeyId.IsValidName(request.Scope))
         {
-            return DeviceKeyResult<T>.Failure(DeviceKeyErrorCategory.InvalidRequest, $"'{request.Scope}' is not a valid scope.");
+            return DeviceKeyResult<T>.Failure(DeviceKeyErrorCategory.InvalidRequest, "The scope is not valid.");
         }
         if (request.Alias != null && !DeviceKeyId.IsValidName(request.Alias))
         {
@@ -126,7 +126,7 @@ public static class DeviceKeyRequests
         }
         if (!DeviceKeyId.IsValidName(scope))
         {
-            return DeviceKeyResult<T>.Failure(DeviceKeyErrorCategory.InvalidRequest, $"'{scope}' is not a valid scope.");
+            return DeviceKeyResult<T>.Failure(DeviceKeyErrorCategory.InvalidRequest, "The scope is not valid.");
         }
         return null;
     }
@@ -134,10 +134,10 @@ public static class DeviceKeyRequests
     /// <summary>The <see cref="DeviceKeyErrorCategory.KeyNotFound"/> failure a store returns when it holds no key with this id.</summary>
     /// <typeparam name="T">The result type of the store operation.</typeparam>
     /// <param name="id">The key that wasn't found.</param>
-    /// <returns>The failure, naming the alias and scope.</returns>
+    /// <returns>The failure, naming the alias but not the scope (bam.encryption#79).</returns>
     public static DeviceKeyResult<T> NotFound<T>(DeviceKeyId id)
     {
-        return DeviceKeyResult<T>.Failure(DeviceKeyErrorCategory.KeyNotFound, $"No key '{id.Alias}' in scope '{id.Scope}'.");
+        return DeviceKeyResult<T>.Failure(DeviceKeyErrorCategory.KeyNotFound, $"No key '{id.Alias}' in this scope.");
     }
 
     private static DeviceKeyResult<T>? CheckCommon<T>(CancellationToken cancellationToken, bool disposed)

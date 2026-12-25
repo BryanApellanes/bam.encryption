@@ -76,7 +76,7 @@ public sealed class InMemoryDeviceKeyStore : IDeviceKeyStore, IDisposable
         if (!_keys.TryAdd(id, new Entry(key, info)))
         {
             key.Dispose();
-            return Task.FromResult(DeviceKeyResult<DeviceKeyInfo>.Failure(DeviceKeyErrorCategory.AlreadyExists, $"A key '{id.Alias}' already exists in scope '{id.Scope}'."));
+            return Task.FromResult(DeviceKeyResult<DeviceKeyInfo>.Failure(DeviceKeyErrorCategory.AlreadyExists, $"A key '{id.Alias}' already exists in this scope."));
         }
         return Task.FromResult(DeviceKeyResult<DeviceKeyInfo>.Success(CopyOf(info)));
     }
