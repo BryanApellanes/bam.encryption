@@ -83,9 +83,15 @@ public static class TaggedPayload
     /// the package library builds it.</summary>
     public const string AipSuccession = "BAM-AIP-SUCCESSION-1";
 
+    /// <summary>An access statement (bam.protocol#242, threeheadz-tracker#70): one entry in a hash-linked access directory log
+    /// that creates or changes a group, its members or its grants. A key of a member of the target group's managing group
+    /// signs it, and that key also signs request proofs, so the statement gets its own tag. bam.protocol's access library
+    /// builds it, so <see cref="Build"/> refuses it.</summary>
+    public const string Access = "BAM-ACCESS-1";
+
     private static readonly IReadOnlyList<string> SignedTags = Array.AsReadOnly(new[] { DeviceKey, DevicePair, DeviceRenew, SessionTranscript, AccountKey, Profile });
 
-    private static readonly IReadOnlyList<string> Reserved = Array.AsReadOnly(new[] { SealedFrame, RequestProof, RequestProof2, Content, Receipt, AipPackage, AipRevision, AipSuccession });
+    private static readonly IReadOnlyList<string> Reserved = Array.AsReadOnly(new[] { SealedFrame, RequestProof, RequestProof2, Content, Receipt, AipPackage, AipRevision, AipSuccession, Access });
 
     /// <summary>
     /// The tags <see cref="Build"/> accepts.
