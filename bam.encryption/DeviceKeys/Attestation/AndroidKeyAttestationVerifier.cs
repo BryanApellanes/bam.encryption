@@ -90,6 +90,10 @@ public sealed class AndroidKeyAttestationVerifier
         }
 
         bool revocationChecked = request.StatusList != null;
+        if (!revocationChecked && policy.RequireRevocationCheck)
+        {
+            return Refuse(AndroidKeyAttestationRefusal.RevocationNotChecked, "No attestation status list was given, and the policy requires revocation to be checked.");
+        }
         if (request.StatusList != null)
         {
             for (int i = 0; i < chain.Count; i++)
@@ -177,7 +181,11 @@ public sealed class AndroidKeyAttestationVerifier
             return Fail(AndroidKeyAttestationRefusal.RootOfTrustRejected, $"The OS patch level is {description.OsPatchLevel?.ToString() ?? "not given"}; at least {policy.MinimumOsPatchLevel} is required.");
         }
 
-        DeviceKeyProtection protection = keyMintLevel == AndroidSecurityLevel.StrongBox ? DeviceKeyProtection.StrongBox : DeviceKeyProtection.Hardware;
+        // StrongBox only when the StrongBox itself made the attestation: a TEE's word for a StrongBox key counts as
+        // hardware.
+        DeviceKeyProtection protection = keyMintLevel == AndroidSecurityLevel.StrongBox && attestationLevel == AndroidSecurityLevel.StrongBox
+            ? DeviceKeyProtection.StrongBox
+            : DeviceKeyProtection.Hardware;
         return new AndroidKeyAttestationResult
         {
             Message = $"Verified: the key is in {keyMintLevel}, attested by {attestationLevel}{(revocationChecked ? string.Empty : "; revocation wasn't checked (no status list)")}.",
@@ -218,8 +226,20 @@ public sealed class AndroidKeyAttestationVerifier
         int validUpTo = chain.Count;
         if (anchor != null)
         {
-            // The chain ends with a copy of a pinned root (perhaps an older certificate for the same key): trust the
-            // pinned certificate's validity, not the copy's.
+            // The chain ends with a copy of a pinned root (perhaps an older certificate for the same key). Anyone can put
+            // a pinned key in a certificate, so the copy counts only when it's self-signed by that key and isn't the
+            // attested key's own certificate: a lone certificate with a root's key would otherwise pass with no
+            // signature checked at all. Then the pinned certificate's validity is trusted, not the copy's.
+            if (chain.Count < 2)
+            {
+                return Refuse(AndroidKeyAttestationRefusal.UntrustedRoot, "The attested key's certificate carries a root's key; a root never attests a device key.");
+            }
+            if (!last.IsSignedBy(anchor.Spki, out bool copyUnsupported))
+            {
+                return copyUnsupported
+                    ? Refuse(AndroidKeyAttestationRefusal.UnsupportedAlgorithm, $"The chain's root copy is signed with {last.SignatureAlgorithm}, which can't be checked here.")
+                    : Refuse(AndroidKeyAttestationRefusal.UntrustedRoot, "The chain's last certificate carries a pinned root's key but isn't signed by it.");
+            }
             validUpTo = chain.Count - 1;
         }
         else

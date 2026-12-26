@@ -20,7 +20,9 @@ internal sealed class AttestationCertificate
     private const string BasicConstraintsOid = "2.5.29.19";
 
     // Extensions an attestation chain may mark critical: basic constraints and key usage. Any other critical
-    // extension is refused, as RFC 5280 requires of a verifier that doesn't understand it.
+    // extension is refused, as RFC 5280 requires of a verifier that doesn't understand it. Key usage and the path
+    // length are not enforced: under Google's pinned roots only Google, or a key held in a device's secure hardware,
+    // can sign an intermediate.
     private static readonly HashSet<string> UnderstoodCritical = new HashSet<string>(StringComparer.Ordinal)
     {
         BasicConstraintsOid,
@@ -234,7 +236,10 @@ internal sealed class AttestationCertificate
         string oid = algorithm.ReadObjectIdentifier();
         if (algorithm.HasData)
         {
-            // RSA PKCS#1 v1.5 carries NULL parameters; ECDSA and ML-DSA carry none.
+            // RSA PKCS#1 v1.5 carries NULL parameters (RFC 4055). ECDSA (RFC 5758) and ML-DSA (RFC 9881) should carry
+            // none, but some real attestation certificates (Google's StrongBox batch certificates among them) write an
+            // explicit NULL for ECDSA, so a NULL is tolerated for every algorithm. Nothing else is: the signature covers
+            // the TBS copy, and the outer copy must match it.
             algorithm.ReadNull();
         }
         algorithm.ThrowIfNotEmpty();

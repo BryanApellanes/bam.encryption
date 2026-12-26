@@ -76,6 +76,9 @@ public enum AndroidKeyAttestationRefusal
 
     /// <summary>The device's boot state, lock state or patch level fails the policy.</summary>
     RootOfTrustRejected = 15,
+
+    /// <summary>No status list was given, and the policy requires revocation to be checked.</summary>
+    RevocationNotChecked = 16,
 }
 
 /// <summary>
@@ -97,15 +100,20 @@ public sealed class AndroidKeyAttestationPolicy
     /// absent and <c>userAuthType</c> present in the hardware-enforced list. Default: true.</summary>
     public bool RequireUserAuthentication { get; init; } = true;
 
+    /// <summary>Whether an <see cref="AndroidKeyAttestationRequest.StatusList"/> is required. Default: true, so a
+    /// chain under a leaked, revoked attestation key never passes because the host forgot the list.</summary>
+    public bool RequireRevocationCheck { get; init; } = true;
+
     /// <summary>The strict default.</summary>
     public static AndroidKeyAttestationPolicy Default => new AndroidKeyAttestationPolicy();
 
-    /// <summary>For development devices: any boot state and an unlocked bootloader. User authentication is still
-    /// required unless set otherwise. Never use it on a production level.</summary>
+    /// <summary>For development devices: any boot state, an unlocked bootloader, and no status list required. User
+    /// authentication is still required unless set otherwise. Never use it on a production level.</summary>
     public static AndroidKeyAttestationPolicy Development => new AndroidKeyAttestationPolicy
     {
         AllowedBootStates = new HashSet<AndroidVerifiedBootState>(Enum.GetValues<AndroidVerifiedBootState>()),
         RequireDeviceLocked = false,
+        RequireRevocationCheck = false,
     };
 }
 
@@ -118,11 +126,14 @@ public sealed class AndroidKeyAttestationRequest
     /// <summary>The public key the device presented, DER SubjectPublicKeyInfo. The attested key must be this key.</summary>
     public byte[] ExpectedSpki { get; init; } = Array.Empty<byte>();
 
-    /// <summary>The challenge the key was created with. It must not be empty.</summary>
+    /// <summary>The challenge the key was created with. It must not be empty; use at least 16 random bytes, fresh for
+    /// each attestation, so an old attestation can't be replayed.</summary>
     public byte[] Challenge { get; init; } = Array.Empty<byte>();
 
-    /// <summary>Google's attestation status list, fetched by the host, or null when there is none. Without one, the
-    /// result says revocation wasn't checked.</summary>
+    /// <summary>Google's attestation status list, fetched by the host, or null when there is none. The verifier can't
+    /// tell a stale list from a fresh one: refresh it at least daily. Without one, the default policy refuses
+    /// (<see cref="AndroidKeyAttestationRefusal.RevocationNotChecked"/>); a policy that doesn't require it verifies
+    /// and says revocation wasn't checked.</summary>
     public AndroidAttestationStatusList? StatusList { get; init; }
 
     /// <summary>The device policy. Default: <see cref="AndroidKeyAttestationPolicy.Default"/>.</summary>
@@ -141,8 +152,8 @@ public sealed class AndroidKeyAttestationResult
     /// <summary>A sentence saying what was found, for logs and for the person approving.</summary>
     public string Message { get; init; } = string.Empty;
 
-    /// <summary>The protection proven: <see cref="DeviceKeyProtection.Hardware"/> for a TEE key,
-    /// <see cref="DeviceKeyProtection.StrongBox"/> for a StrongBox key; null unless verified.</summary>
+    /// <summary>The protection proven: <see cref="DeviceKeyProtection.StrongBox"/> when both the key and the
+    /// attestation are in StrongBox, otherwise <see cref="DeviceKeyProtection.Hardware"/>; null unless verified.</summary>
     public DeviceKeyProtection? Protection { get; init; }
 
     /// <summary>Where the attestation was made, once the KeyDescription was read.</summary>

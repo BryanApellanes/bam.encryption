@@ -36,7 +36,10 @@ public class AndroidKeyAttestationVerifierShould : UnitTestMenuContainer
         AllowedBootStates = AndroidKeyAttestationPolicy.Development.AllowedBootStates,
         RequireDeviceLocked = false,
         RequireUserAuthentication = false,
+        RequireRevocationCheck = false,
     };
+
+    private static readonly AndroidAttestationStatusList CleanList = new AndroidAttestationStatusList(new Dictionary<string, string> { ["cc1a391fa2d595cd36f20144f03666c"] = "REVOKED" });
 
     [UnitTest]
     public void VerifyRealChainsFromDevelopmentDevices()
@@ -64,17 +67,132 @@ public class AndroidKeyAttestationVerifierShould : UnitTestMenuContainer
     [UnitTest]
     public void RefuseRealChainsOnTheStrictDefault()
     {
-        When.A<AndroidKeyAttestationVerifier>("checks a real chain on the default policy, then with only user authentication relaxed",
+        When.A<AndroidKeyAttestationVerifier>("checks a real chain on the default policy with a clean status list, then with only user authentication relaxed",
             Verifier(CheckTime),
             (verifier) => new PairOutcome(
-                verifier.Verify(Request(Chain(Vectors[0]), Leaf(Vectors[0]), AndroidKeyAttestationPolicy.Default)),
-                verifier.Verify(Request(Chain(Vectors[0]), Leaf(Vectors[0]), new AndroidKeyAttestationPolicy { RequireUserAuthentication = false }))))
+                verifier.Verify(WithList(CleanList, AndroidKeyAttestationPolicy.Default)),
+                verifier.Verify(WithList(CleanList, new AndroidKeyAttestationPolicy { RequireUserAuthentication = false }))))
         .TheTest
         .ShouldPass<PairOutcome>((because, _, outcome) =>
         {
             because.ItsTrue($"the default refuses a key that needs no user authentication ({outcome.First.Refusal})", outcome.First.Refusal == AndroidKeyAttestationRefusal.UserAuthenticationMissing);
             because.ItsTrue($"and, with that relaxed, an unlocked device with an unverified boot ({outcome.Second.Refusal}: {outcome.Second.Message})", outcome.Second.Refusal == AndroidKeyAttestationRefusal.RootOfTrustRejected);
             because.ItsTrue("neither proves a protection", outcome.First.Protection == null && outcome.Second.Protection == null);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void RequireAStatusListByDefault()
+    {
+        When.A<AndroidKeyAttestationVerifier>("checks a real chain on a policy that accepts it except for revocation: with no list, with a clean list, and on Development with no list",
+            Verifier(CheckTime),
+            (verifier) =>
+            {
+                AndroidKeyAttestationPolicy needsList = new AndroidKeyAttestationPolicy
+                {
+                    AllowedBootStates = DevelopmentNoAuth.AllowedBootStates,
+                    RequireDeviceLocked = false,
+                    RequireUserAuthentication = false,
+                };
+                return new List<AndroidKeyAttestationResult>
+                {
+                    verifier.Verify(Request(Chain(Vectors[0]), Leaf(Vectors[0]), needsList)),
+                    verifier.Verify(WithList(CleanList, needsList)),
+                    verifier.Verify(Request(Chain(Vectors[0]), Leaf(Vectors[0]), new AndroidKeyAttestationPolicy
+                    {
+                        AllowedBootStates = AndroidKeyAttestationPolicy.Development.AllowedBootStates,
+                        RequireDeviceLocked = AndroidKeyAttestationPolicy.Development.RequireDeviceLocked,
+                        RequireRevocationCheck = AndroidKeyAttestationPolicy.Development.RequireRevocationCheck,
+                        RequireUserAuthentication = false,
+                    })),
+                    verifier.Verify(Request(Chain(Vectors[0]), Leaf(Vectors[0]), AndroidKeyAttestationPolicy.Default)),
+                };
+            })
+        .TheTest
+        .ShouldPass<List<AndroidKeyAttestationResult>>((because, _, results) =>
+        {
+            because.ItsTrue($"with no list, a policy requiring one refuses ({results[0].Refusal}: {results[0].Message})", results[0].Refusal == AndroidKeyAttestationRefusal.RevocationNotChecked);
+            because.ItsTrue($"with a clean list it verifies, revocation checked ({results[1].Refusal})", results[1].Verified && results[1].RevocationChecked);
+            because.ItsTrue($"Development needs no list, and says revocation wasn't checked ({results[2].Refusal})", results[2].Verified && !results[2].RevocationChecked);
+            because.ItsTrue($"the strict default requires a list ({results[3].Refusal})", results[3].Refusal == AndroidKeyAttestationRefusal.RevocationNotChecked);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void AnchorAChainWithoutItsRootOnTheRootsSignature()
+    {
+        When.A<AndroidKeyAttestationVerifier>("checks both real chains with the 2016 root copy left off, so the last intermediate must verify under the pinned RSA root's key",
+            Verifier(CheckTime),
+            (verifier) => Vectors.Select(vector => new VectorOutcome(vector, verifier.Verify(Request(Chain(vector).Take(3).ToList(), Leaf(vector), DevelopmentNoAuth)))).ToList())
+        .TheTest
+        .ShouldPass<List<VectorOutcome>>((because, _, outcomes) =>
+        {
+            foreach (VectorOutcome outcome in outcomes)
+            {
+                because.ItsTrue($"{outcome.Vector} verifies through the anchor-by-signature path ({outcome.Result.Refusal}: {outcome.Result.Message})", outcome.Result.Verified);
+            }
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void RefuseARootsKeyWithoutTheRootsSignature()
+    {
+        When.A<AndroidKeyAttestationVerifier>("checks a lone certificate carrying Google's RSA root key and a real KeyDescription, and a real chain ending in a forged copy of that root",
+            Verifier(CheckTime),
+            (verifier) =>
+            {
+                AttestationCertificate rsaRoot = Pinned(AndroidAttestationRoots.GoogleRsaRoot);
+                byte[] lone = HandWritten(new CertificateSpec(rsaRoot.Subject, rsaRoot.Subject, rsaRoot.Spki, "1.2.840.113549.1.1.11", RealDescription(Vectors[0]), false), _ => new byte[512]);
+                List<byte[]> withForgedCopy = Chain(Vectors[0]).Take(3).ToList();
+                AttestationCertificate.TryParse(withForgedCopy[2], out AttestationCertificate? lastIntermediate, out _);
+                withForgedCopy.Add(HandWritten(new CertificateSpec(lastIntermediate!.Issuer, lastIntermediate.Issuer, rsaRoot.Spki, "1.2.840.113549.1.1.11", null, true), _ => new byte[512]));
+                return new PairOutcome(
+                    verifier.Verify(new AndroidKeyAttestationRequest { Attestation = Attestation(new List<byte[]> { lone }), ExpectedSpki = rsaRoot.Spki, Challenge = Challenge, Policy = DevelopmentNoAuth }),
+                    verifier.Verify(Request(withForgedCopy, Leaf(Vectors[0]), DevelopmentNoAuth)));
+            })
+        .TheTest
+        .ShouldPass<PairOutcome>((because, _, outcome) =>
+        {
+            because.ItsTrue($"a lone certificate with a root's key is never trusted ({outcome.First.Refusal}: {outcome.First.Message})", outcome.First.Refusal == AndroidKeyAttestationRefusal.UntrustedRoot && outcome.First.Protection == null);
+            because.ItsTrue($"a root copy that isn't signed by the root's key is untrusted ({outcome.Second.Refusal}: {outcome.Second.Message})", outcome.Second.Refusal == AndroidKeyAttestationRefusal.UntrustedRoot);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void ReachTheEcdsaRootAndCheckP384Signatures()
+    {
+        When.A<AndroidKeyAttestationVerifier>("checks a leaf naming Google's ECDSA root with a forged ecdsa-with-SHA384 signature, and a P-384 signature made here before and after one byte changes",
+            Verifier(CheckTime),
+            (verifier) =>
+            {
+                AttestationCertificate ecRoot = Pinned(AndroidAttestationRoots.GoogleEcRoot);
+                byte[] forged = HandWrittenLeaf(ecRoot.Subject, EcdsaSha384Oid, RealDescription(Vectors[0]), _ => new byte[] { 0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01 });
+                AndroidKeyAttestationResult viaRoot = verifier.Verify(Request(new List<byte[]> { forged }, Leaf(Vectors[0]), DevelopmentNoAuth));
+                using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP384);
+                byte[] signed = HandWrittenLeaf(new X500DistinguishedName("CN=Here").RawData, EcdsaSha384Oid, RealDescription(Vectors[0]),
+                    tbs => key.SignData(tbs, HashAlgorithmName.SHA384, DSASignatureFormat.Rfc3279DerSequence));
+                AttestationCertificate.TryParse(signed, out AttestationCertificate? good, out _);
+                byte[] tampered = (byte[])signed.Clone();
+                tampered[^1] ^= 0x01;
+                AttestationCertificate.TryParse(tampered, out AttestationCertificate? bad, out _);
+                byte[] spki = key.ExportSubjectPublicKeyInfo();
+                return new MlDsaOutcome(true, viaRoot, good!.IsSignedBy(spki, out bool unsupported) && !unsupported, bad != null && bad.IsSignedBy(spki, out _), !good.IsSignedBy(ecRoot.Spki, out _));
+            })
+        .TheTest
+        .ShouldPass<MlDsaOutcome>((because, _, outcome) =>
+        {
+            because.ItsTrue($"a forged signature under the ECDSA root is untrusted, not unsupported ({outcome.ViaRoot.Refusal}: {outcome.ViaRoot.Message})", outcome.ViaRoot.Refusal == AndroidKeyAttestationRefusal.UntrustedRoot);
+            because.ItsTrue("a P-384 ecdsa-with-SHA384 signature verifies with its own key", outcome.GoodVerifies);
+            because.ItsTrue("and fails after one byte of it changes", !outcome.BadVerifies);
+            because.ItsTrue("and Google's ECDSA root doesn't accept a signature from another key", outcome.RootRefusesForeign);
         })
         .SoBeHappy()
         .UnlessItFailed();
@@ -125,32 +243,36 @@ public class AndroidKeyAttestationVerifierShould : UnitTestMenuContainer
     [UnitTest]
     public void RefuseABrokenChain()
     {
-        When.A<AndroidKeyAttestationVerifier>("checks real chains with a flipped signature byte, the root cut off, the order reversed, and the leaf missing",
+        When.A<AndroidKeyAttestationVerifier>("checks both real chains with a flipped signature byte, the root cut off, the order reversed, and the leaf missing",
             Verifier(CheckTime),
-            (verifier) =>
+            (verifier) => Vectors.SelectMany(vector =>
             {
-                List<byte[]> flipped = Chain(Vectors[0]);
+                List<byte[]> flipped = Chain(vector);
                 flipped[0] = (byte[])flipped[0].Clone();
                 flipped[0][^1] ^= 0x01;
-                List<byte[]> truncated = Chain(Vectors[0]).Take(2).ToList();
-                List<byte[]> reversed = Chain(Vectors[0]);
+                List<byte[]> truncated = Chain(vector).Take(2).ToList();
+                List<byte[]> reversed = Chain(vector);
                 reversed.Reverse();
-                List<byte[]> leafless = Chain(Vectors[0]).Skip(1).ToList();
+                List<byte[]> leafless = Chain(vector).Skip(1).ToList();
                 return new List<AndroidKeyAttestationResult>
                 {
-                    verifier.Verify(Request(flipped, Leaf(Vectors[0]), DevelopmentNoAuth)),
-                    verifier.Verify(Request(truncated, Leaf(Vectors[0]), DevelopmentNoAuth)),
-                    verifier.Verify(Request(reversed, Leaf(Vectors[0]), DevelopmentNoAuth)),
-                    verifier.Verify(Request(leafless, Leaf(Vectors[0]), DevelopmentNoAuth)),
+                    verifier.Verify(Request(flipped, Leaf(vector), DevelopmentNoAuth)),
+                    verifier.Verify(Request(truncated, Leaf(vector), DevelopmentNoAuth)),
+                    verifier.Verify(Request(reversed, Leaf(vector), DevelopmentNoAuth)),
+                    verifier.Verify(Request(leafless, Leaf(vector), DevelopmentNoAuth)),
                 };
-            })
+            }).ToList())
         .TheTest
         .ShouldPass<List<AndroidKeyAttestationResult>>((because, _, results) =>
         {
-            because.ItsTrue($"a flipped signature byte breaks the chain ({results[0].Refusal}: {results[0].Message})", results[0].Refusal == AndroidKeyAttestationRefusal.BrokenChain);
-            because.ItsTrue($"two certificates that don't reach a pinned root are untrusted ({results[1].Refusal})", results[1].Refusal == AndroidKeyAttestationRefusal.UntrustedRoot);
-            because.ItsTrue($"a reversed chain is refused before trust ({results[2].Refusal})", results[2].Refusal == AndroidKeyAttestationRefusal.ExtensionMisplaced);
-            because.ItsTrue($"a chain without the attested key's certificate is refused ({results[3].Refusal})", results[3].Refusal == AndroidKeyAttestationRefusal.ExtensionMisplaced);
+            for (int at = 0; at < results.Count; at += 4)
+            {
+                string vector = Vectors[at / 4];
+                because.ItsTrue($"{vector}: a flipped signature byte breaks the chain ({results[at].Refusal}: {results[at].Message})", results[at].Refusal == AndroidKeyAttestationRefusal.BrokenChain);
+                because.ItsTrue($"{vector}: two certificates that don't reach a pinned root are untrusted ({results[at + 1].Refusal})", results[at + 1].Refusal == AndroidKeyAttestationRefusal.UntrustedRoot);
+                because.ItsTrue($"{vector}: a reversed chain is refused before trust ({results[at + 2].Refusal})", results[at + 2].Refusal == AndroidKeyAttestationRefusal.ExtensionMisplaced);
+                because.ItsTrue($"{vector}: a chain without the attested key's certificate is refused ({results[at + 3].Refusal})", results[at + 3].Refusal == AndroidKeyAttestationRefusal.ExtensionMisplaced);
+            }
         })
         .SoBeHappy()
         .UnlessItFailed();
@@ -342,7 +464,8 @@ public class AndroidKeyAttestationVerifierShould : UnitTestMenuContainer
                     Check(Describe(hardware: Tags(purpose: true, origin: true, algorithm: true, userAuth: true, root: true, locked: true, patch: 202512), software: Tags()), strict),
                     Check(Describe(hardware: Tags(purpose: true, origin: true, algorithm: true, userAuth: true, root: true, locked: true, patch: 202512), software: Tags()), new AndroidKeyAttestationPolicy { MinimumOsPatchLevel = 202601 }),
                     Check(Describe(hardware: Tags(purpose: true, origin: true, algorithm: true, userAuth: true), software: Tags(root: true, locked: true)), strict),
-                    Check(Describe(hardware: Tags(purpose: true, origin: true, algorithm: true, userAuth: true, root: true, locked: true), software: Tags(), level: 2), strict));
+                    Check(Describe(hardware: Tags(purpose: true, origin: true, algorithm: true, userAuth: true, root: true, locked: true), software: Tags(), level: 2), strict),
+                    Check(Describe(hardware: Tags(purpose: true, origin: true, algorithm: true, userAuth: true, root: true, locked: true), software: Tags(), level: 1, keyMintLevel: 2), strict));
             })
         .TheTest
         .ShouldPass<DescriptionOutcome>((because, _, outcome) =>
@@ -356,7 +479,8 @@ public class AndroidKeyAttestationVerifierShould : UnitTestMenuContainer
             because.ItsTrue($"a locked, verified device with a user-auth key passes the strict default ({outcome.Strict.Refusal}: {outcome.Strict.Message})", outcome.Strict.Verified && outcome.Strict.Protection == DeviceKeyProtection.Hardware && outcome.Strict.OsPatchLevel == 202512);
             because.ItsTrue($"an older patch level than the policy's is refused ({outcome.OldPatch.Refusal})", outcome.OldPatch.Refusal == AndroidKeyAttestationRefusal.RootOfTrustRejected);
             because.ItsTrue($"a root of trust only in software doesn't count ({outcome.RootInSoftware.Refusal})", outcome.RootInSoftware.Refusal == AndroidKeyAttestationRefusal.RootOfTrustRejected);
-            because.ItsTrue($"a StrongBox key proves StrongBox ({outcome.StrongBox.Protection})", outcome.StrongBox.Verified && outcome.StrongBox.Protection == DeviceKeyProtection.StrongBox);
+            because.ItsTrue($"a StrongBox key attested by StrongBox proves StrongBox ({outcome.StrongBox.Protection})", outcome.StrongBox.Verified && outcome.StrongBox.Protection == DeviceKeyProtection.StrongBox);
+            because.ItsTrue($"a StrongBox key attested only by the TEE proves hardware, not StrongBox ({outcome.TeeSaysStrongBox.Protection})", outcome.TeeSaysStrongBox.Verified && outcome.TeeSaysStrongBox.Protection == DeviceKeyProtection.Hardware);
         })
         .SoBeHappy()
         .UnlessItFailed();
@@ -444,11 +568,19 @@ public class AndroidKeyAttestationVerifierShould : UnitTestMenuContainer
         return root ?? throw new InvalidOperationException(error);
     }
 
-    // A leaf written field by field: the given issuer name and signature algorithm (no parameters), the attestation
-    // extension carrying a real KeyDescription, and the signature `sign` makes over the TBS.
+    // A leaf written field by field: the given issuer name and signature algorithm (no parameters), a fresh P-256 key,
+    // the attestation extension carrying a real KeyDescription, and the signature `sign` makes over the TBS.
     private static byte[] HandWrittenLeaf(byte[] issuer, string algorithmOid, byte[] keyDescription, Func<byte[], byte[]> sign)
     {
         using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        return HandWritten(new CertificateSpec(issuer, new X500DistinguishedName("CN=Android Keystore Key").RawData, key.ExportSubjectPublicKeyInfo(), algorithmOid, keyDescription, false), sign);
+    }
+
+    private const string EcdsaSha384Oid = "1.2.840.10045.4.3.3";
+
+    // A certificate written field by field from a spec, signed by `sign` over the TBS.
+    private static byte[] HandWritten(CertificateSpec spec, Func<byte[], byte[]> sign)
+    {
         AsnWriter tbsWriter = new AsnWriter(AsnEncodingRules.DER);
         using (tbsWriter.PushSequence())
         {
@@ -457,21 +589,35 @@ public class AndroidKeyAttestationVerifierShould : UnitTestMenuContainer
                 tbsWriter.WriteInteger(2);
             }
             tbsWriter.WriteInteger(9);
-            WriteAlgorithm(tbsWriter, algorithmOid);
-            tbsWriter.WriteEncodedValue(issuer);
+            WriteAlgorithm(tbsWriter, spec.AlgorithmOid);
+            tbsWriter.WriteEncodedValue(spec.Issuer);
             using (tbsWriter.PushSequence())
             {
                 tbsWriter.WriteUtcTime(CheckTime.AddDays(-1));
                 tbsWriter.WriteUtcTime(CheckTime.AddDays(1));
             }
-            tbsWriter.WriteEncodedValue(new X500DistinguishedName("CN=Android Keystore Key").RawData);
-            tbsWriter.WriteEncodedValue(key.ExportSubjectPublicKeyInfo());
+            tbsWriter.WriteEncodedValue(spec.Subject);
+            tbsWriter.WriteEncodedValue(spec.Spki);
             using (tbsWriter.PushSequence(new Asn1Tag(TagClass.ContextSpecific, 3, true)))
             using (tbsWriter.PushSequence())
-            using (tbsWriter.PushSequence())
             {
-                tbsWriter.WriteObjectIdentifier(AttestationCertificate.KeyDescriptionOid);
-                tbsWriter.WriteOctetString(keyDescription);
+                if (spec.IsAuthority)
+                {
+                    using (tbsWriter.PushSequence())
+                    {
+                        tbsWriter.WriteObjectIdentifier("2.5.29.19");
+                        tbsWriter.WriteBoolean(true);
+                        tbsWriter.WriteOctetString(new byte[] { 0x30, 0x03, 0x01, 0x01, 0xFF });
+                    }
+                }
+                if (spec.KeyDescription != null)
+                {
+                    using (tbsWriter.PushSequence())
+                    {
+                        tbsWriter.WriteObjectIdentifier(AttestationCertificate.KeyDescriptionOid);
+                        tbsWriter.WriteOctetString(spec.KeyDescription);
+                    }
+                }
             }
         }
         byte[] tbs = tbsWriter.Encode();
@@ -479,7 +625,7 @@ public class AndroidKeyAttestationVerifierShould : UnitTestMenuContainer
         using (writer.PushSequence())
         {
             writer.WriteEncodedValue(tbs);
-            WriteAlgorithm(writer, algorithmOid);
+            WriteAlgorithm(writer, spec.AlgorithmOid);
             writer.WriteBitString(sign(tbs));
         }
         return writer.Encode();
@@ -522,8 +668,8 @@ public class AndroidKeyAttestationVerifierShould : UnitTestMenuContainer
     private static AndroidKeyAttestationRequest Request(List<byte[]> chain, byte[] expected, AndroidKeyAttestationPolicy policy) =>
         new AndroidKeyAttestationRequest { Attestation = Attestation(chain), ExpectedSpki = expected, Challenge = Challenge, Policy = policy };
 
-    private static AndroidKeyAttestationRequest WithList(AndroidAttestationStatusList list) =>
-        new AndroidKeyAttestationRequest { Attestation = Attestation(Chain(Vectors[0])), ExpectedSpki = Leaf(Vectors[0]), Challenge = Challenge, Policy = DevelopmentNoAuth, StatusList = list };
+    private static AndroidKeyAttestationRequest WithList(AndroidAttestationStatusList list, AndroidKeyAttestationPolicy? policy = null) =>
+        new AndroidKeyAttestationRequest { Attestation = Attestation(Chain(Vectors[0])), ExpectedSpki = Leaf(Vectors[0]), Challenge = Challenge, Policy = policy ?? DevelopmentNoAuth, StatusList = list };
 
     private static AndroidAttestationStatusList Parse(string json)
     {
@@ -610,7 +756,7 @@ public class AndroidKeyAttestationVerifierShould : UnitTestMenuContainer
         bool origin = false, bool root = false, bool locked = false, int? patch = null) => new TagSet(purpose, purposeTwice, algorithm, noAuth, userAuth, origin, root, locked, patch);
 
     // A KeyDescription built field by field, in the schema's order. Not a chain: it only feeds CheckDescription.
-    private static byte[] Describe(TagSet hardware, TagSet software, int level = 1)
+    private static byte[] Describe(TagSet hardware, TagSet software, int level = 1, int? keyMintLevel = null)
     {
         AsnWriter writer = new AsnWriter(AsnEncodingRules.DER);
         using (writer.PushSequence())
@@ -618,7 +764,7 @@ public class AndroidKeyAttestationVerifierShould : UnitTestMenuContainer
             writer.WriteInteger(300);
             writer.WriteEnumeratedValue((AndroidSecurityLevel)level);
             writer.WriteInteger(300);
-            writer.WriteEnumeratedValue((AndroidSecurityLevel)level);
+            writer.WriteEnumeratedValue((AndroidSecurityLevel)(keyMintLevel ?? level));
             writer.WriteOctetString(Challenge);
             writer.WriteOctetString(Array.Empty<byte>());
             WriteList(writer, software);
@@ -697,6 +843,10 @@ public class AndroidKeyAttestationVerifierShould : UnitTestMenuContainer
     // An extension for HandWritten: Critical null leaves the field out; false writes it explicitly.
     private sealed record ExtensionSpec(string Oid, bool? Critical);
 
+    // What HandWritten writes: names and key as DER, the signature algorithm, the attestation extension (or none), and
+    // a critical basic-constraints CA extension when IsAuthority.
+    private sealed record CertificateSpec(byte[] Issuer, byte[] Subject, byte[] Spki, string AlgorithmOid, byte[]? KeyDescription, bool IsAuthority);
+
     private sealed record MlDsaOutcome(bool Supported, AndroidKeyAttestationResult ViaRoot, bool GoodVerifies, bool BadVerifies, bool RootRefusesForeign);
 
     private sealed record VectorOutcome(string Vector, AndroidKeyAttestationResult Result);
@@ -710,7 +860,7 @@ public class AndroidKeyAttestationVerifierShould : UnitTestMenuContainer
     private sealed record DescriptionOutcome(AndroidKeyAttestationResult PurposeInSoftware, AndroidKeyAttestationResult OriginInSoftware,
         AndroidKeyAttestationResult AlgorithmInSoftware, AndroidKeyAttestationResult UserAuthInSoftware, string DuplicateError,
         AndroidKeyAttestationResult Software, AndroidKeyAttestationResult Strict, AndroidKeyAttestationResult OldPatch, AndroidKeyAttestationResult RootInSoftware,
-        AndroidKeyAttestationResult StrongBox);
+        AndroidKeyAttestationResult StrongBox, AndroidKeyAttestationResult TeeSaysStrongBox);
 
     private sealed record RootsOutcome(List<AttestationCertificate> Roots, AttestationCertificate OldRoot);
 }

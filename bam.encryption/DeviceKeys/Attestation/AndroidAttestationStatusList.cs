@@ -17,6 +17,7 @@ public sealed class AndroidAttestationStatusList
     /// <param name="statusBySerial">Each serial, as hex, with its status (<c>REVOKED</c> or <c>SUSPENDED</c>).</param>
     public AndroidAttestationStatusList(IReadOnlyDictionary<string, string> statusBySerial)
     {
+        ArgumentNullException.ThrowIfNull(statusBySerial);
         _statusBySerial = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (KeyValuePair<string, string> entry in statusBySerial)
         {
@@ -73,8 +74,11 @@ public sealed class AndroidAttestationStatusList
     /// <returns>The status, or null when the serial isn't listed.</returns>
     public string? StatusOf(string serialHex) => _statusBySerial.TryGetValue(Normalize(serialHex), out string? status) ? status : null;
 
+    // Every key is hex, even one that looks decimal ("6681152659205225093"): Google's own sample code compares against
+    // getSerialNumber().toString(16).
     private static string Normalize(string serialHex)
     {
+        ArgumentNullException.ThrowIfNull(serialHex);
         string trimmed = serialHex.Trim().ToLowerInvariant().TrimStart('0');
         return trimmed.Length == 0 ? "0" : trimmed;
     }
