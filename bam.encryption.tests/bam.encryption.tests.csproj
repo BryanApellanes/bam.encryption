@@ -9,6 +9,7 @@
 
     <ItemGroup>
       <None Include="TestData\**\*.json" CopyToOutputDirectory="PreserveNewest" />
+      <None Include="TestData\**\*.der" CopyToOutputDirectory="PreserveNewest" />
     </ItemGroup>
 
     <ItemGroup>
