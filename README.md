@@ -45,6 +45,32 @@ ISignatureVerification result = verifier.Verify(payload, signatureBytes, publicK
 `Verify` never throws for a bad signature, payload or signer name: `Success` is false and
 `Message` says why. ECDSA signatures are expected in ASN.1 DER form, as WebAuthn delivers them.
 
+## Verifying an Android key attestation
+
+`AndroidKeyAttestationVerifier` checks the `DeviceKeyAttestation` an Android key store returns (format
+`android-key`) before you trust a device's claim that its key is in secure hardware (bam.encryption#82):
+
+```csharp
+AndroidKeyAttestationVerifier verifier = new AndroidKeyAttestationVerifier(TimeProvider.System);
+AndroidKeyAttestationResult result = verifier.Verify(new AndroidKeyAttestationRequest
+{
+    Attestation = info.Attestation,          // from the joining device's DeviceKeyInfo
+    ExpectedSpki = info.PublicKeySpki,       // the key it presented
+    Challenge = nonce,                       // what the key was created with
+    StatusList = statusList,                 // Google's revocation list, fetched by the host at least daily; required by default
+});
+if (result.Verified) { /* result.Protection is Hardware, or StrongBox when StrongBox made the attestation */ }
+```
+
+What it checks:
+- **The chain:** it must end at one of Google's roots, pinned by key in `AndroidAttestationRoots` (RSA, ECDSA and ML-DSA-87, from https://android.googleapis.com/attestation/root, fetched 2026-12-26). The platform trust store is never used. Each certificate must be valid at the `TimeProvider`'s time.
+- **Revocation:** a serial in Google's status list (`AndroidAttestationStatusList.TryParse` reads the published JSON) is refused. The verifier can't tell a stale list from a fresh one, so the host refreshes it at least daily. With no list, the default policy refuses (`RevocationNotChecked`); a policy with `RequireRevocationCheck = false` verifies with `RevocationChecked` false.
+- **The key and challenge:** the attested key must be the presented key, and the challenge must match exactly (compared in constant time).
+- **The KeyDescription:** strict DER, with only the hardware-enforced list read. Both security levels must be TEE or StrongBox. Hardware must enforce SIGN, a key generated inside it, the key's algorithm and, by default, user authentication.
+- **`AndroidKeyAttestationPolicy`:** sets the device's root of trust. `Default` requires a verified boot and a locked bootloader. `Development` accepts unlocked devices and needs no status list; never use it on a production level.
+
+`Verify` never throws on bad input: `Refusal` names the reason and `Message` says what was found.
+
 ## Comparing keys
 
 Two PEM strings can encode the same key differently (a named curve OID versus explicit curve
