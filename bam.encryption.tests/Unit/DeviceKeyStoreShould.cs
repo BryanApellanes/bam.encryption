@@ -236,6 +236,34 @@ public class DeviceKeyStoreShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void ReserveTheAccessStatementTag()
+    {
+        When.A<string>("lists the access statement tag as reserved and refuses to build it (bam.protocol#242)",
+            TaggedPayload.Access,
+            (tag) =>
+            {
+                string[] all = TaggedPayload.Tags.Concat(TaggedPayload.ReservedTags).ToArray();
+                return new AccessTagOutcome(
+                    tag,
+                    TaggedPayload.ReservedTags.Contains(tag, StringComparer.Ordinal),
+                    TaggedPayload.Tags.Contains(tag, StringComparer.Ordinal),
+                    TaggedPayload.Build(tag, "field").Error?.Category,
+                    all.Distinct(StringComparer.Ordinal).Count() == all.Length);
+            })
+        .TheTest
+        .ShouldPass<AccessTagOutcome>((because, _, outcome) =>
+        {
+            because.ItsTrue($"the tag is BAM-ACCESS-1 ({outcome.Tag})", outcome.Tag == "BAM-ACCESS-1");
+            because.ItsTrue("it's listed in ReservedTags", outcome.Reserved);
+            because.ItsTrue("it isn't a tag Build accepts", !outcome.Buildable);
+            because.ItsTrue($"Build refuses it as an invalid request ({outcome.BuildError})", outcome.BuildError == DeviceKeyErrorCategory.InvalidRequest);
+            because.ItsTrue("no tag, signed or reserved, is listed twice", outcome.AllDistinct);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void BuildAccountKeyAndProfilePayloadsUnderTheSameRules()
     {
         When.A<string>("builds an account key entry and a profile payload, and bad ones of each",
@@ -1494,6 +1522,8 @@ public class DeviceKeyStoreShould : UnitTestMenuContainer
     private sealed record RedactionOutcome(string Formatted, string? Duplicate, string? Missing, string? BadScope, string? BadListScope);
 
     private sealed record CategoryOutcome(DeviceKeyErrorCategory? Biometry, DeviceKeyErrorCategory? DefaultMinimum, DeviceKeyErrorCategory? StrongBox, DeviceKeyErrorCategory? Duplicate, DeviceKeyErrorCategory? BadScope, DeviceKeyErrorCategory? EmptyData, DeviceKeyErrorCategory? Cancel, bool FirstDelete, bool SecondDeleteIdempotent, DeviceKeyErrorCategory? AfterDelete);
+
+    private sealed record AccessTagOutcome(string Tag, bool Reserved, bool Buildable, DeviceKeyErrorCategory? BuildError, bool AllDistinct);
 
     private sealed record AipTagsOutcome(string[] Tags, bool AllReserved, bool AnyBuildable, DeviceKeyErrorCategory?[] BuildErrors, bool AllDistinct);
 
