@@ -343,9 +343,10 @@ internal sealed class AttestationCertificate
                     return false;
             }
         }
-        catch (CryptographicException)
+        catch (Exception ex) when (ex is CryptographicException or PlatformNotSupportedException)
         {
-            // The issuer's key is not the kind the algorithm needs, or doesn't parse.
+            // The issuer's key is not the kind the algorithm needs, doesn't parse, names a curve this platform doesn't
+            // support, or holds a point that isn't on its curve.
             return false;
         }
     }

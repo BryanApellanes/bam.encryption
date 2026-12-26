@@ -199,6 +199,58 @@ public class AndroidKeyAttestationVerifierShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void RefuseAnIssuerKeyThePlatformCantUse()
+    {
+        When.A<AndroidKeyAttestationVerifier>("checks two-certificate chains whose CA key names an unknown curve, and whose P-256 point is off the curve",
+            Verifier(CheckTime),
+            (verifier) => new PairOutcome(
+                verifier.Verify(Request(ChainUnder(EcSpki("1.2.3.4.5.6.7", OffCurvePoint())), Leaf(Vectors[0]), DevelopmentNoAuth)),
+                verifier.Verify(Request(ChainUnder(EcSpki("1.2.840.10045.3.1.7", OffCurvePoint())), Leaf(Vectors[0]), DevelopmentNoAuth))))
+        .TheTest
+        .ShouldPass<PairOutcome>((because, _, outcome) =>
+        {
+            because.ItsTrue($"an unknown curve is a refusal, not an exception ({outcome.First.Refusal}: {outcome.First.Message})", !outcome.First.Verified && outcome.First.Refusal != null);
+            because.ItsTrue($"an off-curve point is a refusal, not an exception ({outcome.Second.Refusal}: {outcome.Second.Message})", !outcome.Second.Verified && outcome.Second.Refusal != null);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    // A leaf carrying a real KeyDescription, signed ecdsa-with-SHA256 by a CA whose certificate holds the given key.
+    private static List<byte[]> ChainUnder(byte[] caSpki)
+    {
+        byte[] caName = new X500DistinguishedName("CN=Odd Key CA").RawData;
+        byte[] leaf = HandWrittenLeaf(caName, "1.2.840.10045.4.3.2", RealDescription(Vectors[0]), _ => new byte[] { 0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01 });
+        byte[] ca = HandWritten(new CertificateSpec(caName, caName, caSpki, "1.2.840.10045.4.3.2", null, true), _ => new byte[] { 0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01 });
+        return new List<byte[]> { leaf, ca };
+    }
+
+    private static byte[] EcSpki(string curveOid, byte[] point)
+    {
+        AsnWriter writer = new AsnWriter(AsnEncodingRules.DER);
+        using (writer.PushSequence())
+        {
+            using (writer.PushSequence())
+            {
+                writer.WriteObjectIdentifier("1.2.840.10045.2.1");
+                writer.WriteObjectIdentifier(curveOid);
+            }
+            writer.WriteBitString(point);
+        }
+        return writer.Encode();
+    }
+
+    // An uncompressed point (1, 1): on no curve this verifier uses.
+    private static byte[] OffCurvePoint()
+    {
+        byte[] point = new byte[65];
+        point[0] = 0x04;
+        point[32] = 0x01;
+        point[64] = 0x01;
+        return point;
+    }
+
+    [UnitTest]
     public void RefuseAKeyTheDeviceDidNotPresent()
     {
         When.A<AndroidKeyAttestationVerifier>("checks the EC TEE chain against another device's P-256 key, and the RSA chain against the EC key",
@@ -354,7 +406,10 @@ public class AndroidKeyAttestationVerifierShould : UnitTestMenuContainer
                 AndroidAttestationStatusList other = Parse("{\"entries\": {\"cc1a391fa2d595cd36f20144f03666c\": {\"status\": \"REVOKED\"}}}");
                 bool malformedRefused = !AndroidAttestationStatusList.TryParse("{\"entries\": [1]}", out _, out string malformedError) && malformedError.Length > 0
                     && !AndroidAttestationStatusList.TryParse("not json", out _, out _)
-                    && !AndroidAttestationStatusList.TryParse("{\"entries\": {\"01\": {}}}", out _, out _);
+                    && !AndroidAttestationStatusList.TryParse("{\"entries\": {\"01\": {}}}", out _, out _)
+                    && !AndroidAttestationStatusList.TryParse("[]", out _, out _)
+                    && !AndroidAttestationStatusList.TryParse("\"entries\"", out _, out _)
+                    && !AndroidAttestationStatusList.TryParse(null!, out _, out _);
                 return new RevocationOutcome(
                     verifier.Verify(WithList(revoked)),
                     verifier.Verify(WithList(suspended)),

@@ -39,10 +39,15 @@ public sealed class AndroidAttestationStatusList
     {
         list = null;
         error = string.Empty;
+        if (json == null)
+        {
+            error = "no status list was given";
+            return false;
+        }
         try
         {
             using JsonDocument document = JsonDocument.Parse(json);
-            if (!document.RootElement.TryGetProperty("entries", out JsonElement entries) || entries.ValueKind != JsonValueKind.Object)
+            if (document.RootElement.ValueKind != JsonValueKind.Object || !document.RootElement.TryGetProperty("entries", out JsonElement entries) || entries.ValueKind != JsonValueKind.Object)
             {
                 error = "the status list has no \"entries\" object";
                 return false;
