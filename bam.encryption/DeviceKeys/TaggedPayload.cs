@@ -89,9 +89,19 @@ public static class TaggedPayload
     /// builds it, so <see cref="Build"/> refuses it.</summary>
     public const string Access = "BAM-ACCESS-1";
 
-    private static readonly IReadOnlyList<string> SignedTags = Array.AsReadOnly(new[] { DeviceKey, DevicePair, DeviceRenew, SessionTranscript, AccountKey, Profile });
+    /// <summary>A key binding entry (bam.protocol#338, threeheadz-tracker#102): one bind or unbind of an SSH or OpenPGP key
+    /// in an account's binding log, each as a <c>key:value</c> line. A Hardware device key signs it, one prompt per entry,
+    /// so <see cref="Build"/> accepts it like <see cref="AccountKey"/>.</summary>
+    public const string KeyBind = "BAM-KEYBIND-1";
 
-    private static readonly IReadOnlyList<string> Reserved = Array.AsReadOnly(new[] { SealedFrame, RequestProof, RequestProof2, Content, Receipt, AipPackage, AipRevision, AipSuccession, Access });
+    /// <summary>A publisher's acceptance receipt for an unbind (bam.protocol#338): the account id, level, unbind hash,
+    /// publisher, publisher key fingerprint and the publisher's chain head. The publisher's host key signs it, never a
+    /// device key, and bam.protocol builds it, so <see cref="Build"/> refuses it.</summary>
+    public const string KeyBindReceipt = "BAM-KEYBIND-RECEIPT-1";
+
+    private static readonly IReadOnlyList<string> SignedTags = Array.AsReadOnly(new[] { DeviceKey, DevicePair, DeviceRenew, SessionTranscript, AccountKey, Profile, KeyBind });
+
+    private static readonly IReadOnlyList<string> Reserved = Array.AsReadOnly(new[] { SealedFrame, RequestProof, RequestProof2, Content, Receipt, AipPackage, AipRevision, AipSuccession, Access, KeyBindReceipt });
 
     /// <summary>
     /// The tags <see cref="Build"/> accepts.
