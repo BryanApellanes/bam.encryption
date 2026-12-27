@@ -264,6 +264,39 @@ public class DeviceKeyStoreShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void BuildKeyBindEntriesAndReserveTheirReceiptTag()
+    {
+        When.A<string>("builds a key binding entry and refuses to build its receipt (bam.protocol#338)",
+            TaggedPayload.KeyBind,
+            (tag) =>
+            {
+                string[] all = TaggedPayload.Tags.Concat(TaggedPayload.ReservedTags).ToArray();
+                DeviceKeyResult<byte[]> entry = TaggedPayload.Build(tag, "account:" + new string('a', 64), "op:unbind");
+                return new KeyBindTagsOutcome(
+                    tag,
+                    TaggedPayload.KeyBindReceipt,
+                    TaggedPayload.Tags.Contains(tag, StringComparer.Ordinal),
+                    entry.Value is null ? string.Empty : Encoding.UTF8.GetString(entry.Value),
+                    TaggedPayload.ReservedTags.Contains(TaggedPayload.KeyBindReceipt, StringComparer.Ordinal),
+                    TaggedPayload.Build(TaggedPayload.KeyBindReceipt, "field").Error?.Category,
+                    all.Distinct(StringComparer.Ordinal).Count() == all.Length);
+            })
+        .TheTest
+        .ShouldPass<KeyBindTagsOutcome>((because, _, outcome) =>
+        {
+            because.ItsTrue($"the entry tag is BAM-KEYBIND-1 ({outcome.EntryTag})", outcome.EntryTag == "BAM-KEYBIND-1");
+            because.ItsTrue($"the receipt tag is BAM-KEYBIND-RECEIPT-1 ({outcome.ReceiptTag})", outcome.ReceiptTag == "BAM-KEYBIND-RECEIPT-1");
+            because.ItsTrue("Build accepts the entry tag", outcome.EntryBuildable);
+            because.ItsTrue("an entry is the tag, then one line per field", outcome.Entry == "BAM-KEYBIND-1\naccount:" + new string('a', 64) + "\nop:unbind");
+            because.ItsTrue("the receipt tag is reserved", outcome.ReceiptReserved);
+            because.ItsTrue($"Build refuses the receipt tag as an invalid request ({outcome.ReceiptBuildError})", outcome.ReceiptBuildError == DeviceKeyErrorCategory.InvalidRequest);
+            because.ItsTrue("no tag, signed or reserved, is listed twice", outcome.AllDistinct);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void BuildAccountKeyAndProfilePayloadsUnderTheSameRules()
     {
         When.A<string>("builds an account key entry and a profile payload, and bad ones of each",
@@ -1524,6 +1557,8 @@ public class DeviceKeyStoreShould : UnitTestMenuContainer
     private sealed record CategoryOutcome(DeviceKeyErrorCategory? Biometry, DeviceKeyErrorCategory? DefaultMinimum, DeviceKeyErrorCategory? StrongBox, DeviceKeyErrorCategory? Duplicate, DeviceKeyErrorCategory? BadScope, DeviceKeyErrorCategory? EmptyData, DeviceKeyErrorCategory? Cancel, bool FirstDelete, bool SecondDeleteIdempotent, DeviceKeyErrorCategory? AfterDelete);
 
     private sealed record AccessTagOutcome(string Tag, bool Reserved, bool Buildable, DeviceKeyErrorCategory? BuildError, bool AllDistinct);
+
+    private sealed record KeyBindTagsOutcome(string EntryTag, string ReceiptTag, bool EntryBuildable, string Entry, bool ReceiptReserved, DeviceKeyErrorCategory? ReceiptBuildError, bool AllDistinct);
 
     private sealed record AipTagsOutcome(string[] Tags, bool AllReserved, bool AnyBuildable, DeviceKeyErrorCategory?[] BuildErrors, bool AllDistinct);
 
