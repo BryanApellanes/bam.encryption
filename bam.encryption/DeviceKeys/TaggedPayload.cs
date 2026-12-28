@@ -99,9 +99,22 @@ public static class TaggedPayload
     /// device key, and bam.protocol builds it, so <see cref="Build"/> refuses it.</summary>
     public const string KeyBindReceipt = "BAM-KEYBIND-RECEIPT-1";
 
+    /// <summary>An added key's consent to join an account key chain (bam.protocol#374, bam.encryption#88): the level, the
+    /// chain id, the listed device key, the listed request key, their protection and a nonce. The device key and the request
+    /// key a <c>genesis</c>, <c>add-device</c> or <c>reset-devices</c> entry lists both sign it, so it gets its own tag and
+    /// can't be read as an entry, a profile or a request proof. bam.protocol builds it (<c>AddedKeyConsent</c>), so
+    /// <see cref="Build"/> refuses it.</summary>
+    public const string AccountJoin = "BAM-ACCOUNT-JOIN-1";
+
+    /// <summary>An in-person vouch (bam.protocol#380, bam.encryption#89): the level, the voucher's and the vouchee's chain
+    /// ids, the value the two exchanged in person and the time. Both people sign it with a current device key of their own
+    /// chain, so it gets its own tag. bam.protocol builds it (<c>VouchStatement</c>), so <see cref="Build"/> refuses
+    /// it.</summary>
+    public const string Vouch = "BAM-VOUCH-1";
+
     private static readonly IReadOnlyList<string> SignedTags = Array.AsReadOnly(new[] { DeviceKey, DevicePair, DeviceRenew, SessionTranscript, AccountKey, Profile, KeyBind });
 
-    private static readonly IReadOnlyList<string> Reserved = Array.AsReadOnly(new[] { SealedFrame, RequestProof, RequestProof2, Content, Receipt, AipPackage, AipRevision, AipSuccession, Access, KeyBindReceipt });
+    private static readonly IReadOnlyList<string> Reserved = Array.AsReadOnly(new[] { SealedFrame, RequestProof, RequestProof2, Content, Receipt, AipPackage, AipRevision, AipSuccession, Access, KeyBindReceipt, AccountJoin, Vouch });
 
     /// <summary>
     /// The tags <see cref="Build"/> accepts.

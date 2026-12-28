@@ -297,6 +297,40 @@ public class DeviceKeyStoreShould : UnitTestMenuContainer
     }
 
     [UnitTest]
+    public void ReserveTheAccountJoinAndVouchTags()
+    {
+        When.A<string>("lists the account join and vouch tags as reserved and refuses to build them (bam.encryption#88, bam.encryption#89)",
+            "join-and-vouch",
+            (_) =>
+            {
+                string[] tags = { TaggedPayload.AccountJoin, TaggedPayload.Vouch };
+                string[] all = TaggedPayload.Tags.Concat(TaggedPayload.ReservedTags).ToArray();
+                string[] prefixPairs = all
+                    .SelectMany(shorter => all.Where(longer => !ReferenceEquals(shorter, longer) && longer.StartsWith(shorter, StringComparison.Ordinal)).Select(longer => shorter + " < " + longer))
+                    .ToArray();
+                return new AccountJoinAndVouchTagsOutcome(
+                    tags,
+                    tags.All(tag => TaggedPayload.ReservedTags.Contains(tag, StringComparer.Ordinal)),
+                    tags.Any(tag => TaggedPayload.Tags.Contains(tag, StringComparer.Ordinal)),
+                    tags.Select(tag => TaggedPayload.Build(tag, "field").Error?.Category).ToArray(),
+                    all.Distinct(StringComparer.Ordinal).Count() == all.Length,
+                    prefixPairs);
+            })
+        .TheTest
+        .ShouldPass<AccountJoinAndVouchTagsOutcome>((because, _, outcome) =>
+        {
+            because.ItsTrue("the tags are BAM-ACCOUNT-JOIN-1 and BAM-VOUCH-1, as bam.protocol spells them", outcome.Tags.SequenceEqual(new[] { "BAM-ACCOUNT-JOIN-1", "BAM-VOUCH-1" }));
+            because.ItsTrue("each is listed in ReservedTags", outcome.AllReserved);
+            because.ItsTrue("neither is a tag Build accepts", !outcome.AnyBuildable);
+            because.ItsTrue("Build refuses each as an invalid request", outcome.BuildErrors.Length == 2 && outcome.BuildErrors.All(category => category == DeviceKeyErrorCategory.InvalidRequest));
+            because.ItsTrue("no tag, signed or reserved, is listed twice", outcome.AllDistinct);
+            because.ItsTrue($"no tag is a prefix of another ({string.Join(", ", outcome.PrefixPairs)})", outcome.PrefixPairs.Length == 0);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
     public void BuildAccountKeyAndProfilePayloadsUnderTheSameRules()
     {
         When.A<string>("builds an account key entry and a profile payload, and bad ones of each",
@@ -1559,6 +1593,8 @@ public class DeviceKeyStoreShould : UnitTestMenuContainer
     private sealed record AccessTagOutcome(string Tag, bool Reserved, bool Buildable, DeviceKeyErrorCategory? BuildError, bool AllDistinct);
 
     private sealed record KeyBindTagsOutcome(string EntryTag, string ReceiptTag, bool EntryBuildable, string Entry, bool ReceiptReserved, DeviceKeyErrorCategory? ReceiptBuildError, bool AllDistinct);
+
+    private sealed record AccountJoinAndVouchTagsOutcome(string[] Tags, bool AllReserved, bool AnyBuildable, DeviceKeyErrorCategory?[] BuildErrors, bool AllDistinct, string[] PrefixPairs);
 
     private sealed record AipTagsOutcome(string[] Tags, bool AllReserved, bool AnyBuildable, DeviceKeyErrorCategory?[] BuildErrors, bool AllDistinct);
 
